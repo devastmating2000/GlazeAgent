@@ -1,0 +1,215 @@
+# ---------------------------------------------------------------------------
+# Glaze configuration
+#
+# Everything here is optional: values you omit fall back to the packaged
+# defaults (see `glaze config show --defaults`). Strings support ${ENV_VAR} and
+# ${ENV_VAR:-fallback} expansion, so this file is safe to commit.
+#
+# Validate after editing:   glaze config validate
+# ---------------------------------------------------------------------------
+version: 1
+
+general:
+  assistant_name: Glaze
+  user_name: null          # e.g. "Gonçalo" — used to personalise replies
+  language: en             # BCP-47 tag; drives STT/TTS and reply language
+  timezone: null           # e.g. "Europe/Lisbon"; auto-detected when null
+  verbosity: normal        # terse | normal | explanatory
+
+# ---------------------------------------------------------------------------
+# Language models
+# ---------------------------------------------------------------------------
+llm:
+  default: local           # name of one of the providers below
+  fallbacks: []            # e.g. [openai, anthropic] — tried in order on failure
+  roles:                   # different models for different jobs (optional)
+    # planner: anthropic
+    # summarizer: local
+    # vision: openai
+  stream: true
+
+  providers:
+    local:
+      type: ollama
+      model: llama3.1
+      base_url: http://localhost:11434
+
+    openai:
+      type: openai
+      model: gpt-4o-mini
+      api_key: ${OPENAI_API_KEY}
+
+    anthropic:
+      type: anthropic
+      model: claude-sonnet-4-5
+      api_key: ${ANTHROPIC_API_KEY}
+      max_tokens: 4096
+
+    gemini:
+      type: gemini
+      model: gemini-2.0-flash
+      api_key: ${GEMINI_API_KEY}
+
+    openrouter:
+      type: openrouter
+      model: anthropic/claude-sonnet-4.5
+      api_key: ${OPENROUTER_API_KEY}
+
+    lmstudio:
+      type: lmstudio
+      model: local-model
+      base_url: http://localhost:1234/v1
+
+    # Any OpenAI-compatible endpoint (vLLM, llama.cpp server, Together, Groq…)
+    # custom:
+    #   type: openai_compatible
+    #   model: my-model
+    #   base_url: http://localhost:8000/v1
+    #   api_key: ${MY_API_KEY}
+
+# ---------------------------------------------------------------------------
+# Agent behaviour
+# ---------------------------------------------------------------------------
+agent:
+  max_iterations: 16       # hard ceiling on think→act cycles per request
+  parallel_tools: true     # run independent read-only tools concurrently
+  reflection: true         # reflect after each observation
+  planner:
+    mode: auto             # auto | always | never
+    max_steps: 12
+    replan_on_failure: true
+
+# ---------------------------------------------------------------------------
+# Memory
+# ---------------------------------------------------------------------------
+memory:
+  enabled: true
+  short_term_max_tokens: 6000
+  recall_top_k: 6
+  embeddings:
+    provider: hashing      # hashing (offline, default) | openai | ollama
+    dimensions: 384
+    # model: text-embedding-3-small
+    # api_key: ${OPENAI_API_KEY}
+
+# ---------------------------------------------------------------------------
+# Wake word — say "Glaze" to start talking
+# ---------------------------------------------------------------------------
+wakeword:
+  enabled: true
+  engine: auto             # auto | porcupine | openwakeword | energy | push_to_talk
+  keyword: glaze
+  sensitivity: 0.6         # higher = easier to trigger, more false positives
+  consecutive_frames: 1    # raise to 2–3 in noisy rooms / near a TV
+  cooldown_s: 1.5
+  push_to_talk: false
+  hotkey: ctrl+space
+  resume_listening_s: 8    # follow-ups within this window need no wake word
+  # access_key: ${PICOVOICE_ACCESS_KEY}   # required for the porcupine engine
+
+# ---------------------------------------------------------------------------
+# Voice
+# ---------------------------------------------------------------------------
+voice:
+  enabled: false           # set true once an STT/TTS backend is installed
+  barge_in: true           # stop talking the instant you start
+  greeting: "Yes?"
+  stt:
+    provider: auto         # auto | faster_whisper | whisper_api | vosk
+    model: base
+  tts:
+    provider: auto         # auto | piper | openai | elevenlabs | system
+    voice: default
+  vad:
+    backend: auto          # auto | webrtc | energy
+    silence_ms: 700
+
+# ---------------------------------------------------------------------------
+# Vision / screen understanding
+# ---------------------------------------------------------------------------
+vision:
+  enabled: true
+  ocr_engine: auto
+  element_detection: true
+
+# ---------------------------------------------------------------------------
+# Safety — the only thing standing between the model and your filesystem
+# ---------------------------------------------------------------------------
+safety:
+  permissions:             # add capabilities deliberately; "*" grants everything
+    - filesystem.read
+    - system.info
+    - clipboard
+    - network
+    - notifications
+    - memory.write
+    # - filesystem.write
+    # - shell.exec
+    # - desktop.control
+    # - screen.capture
+    # - app.control
+    # - media.control
+    # - calendar
+    # - email.read
+    # - email.send
+    # - location
+
+  confirm_at: high         # safe | low | medium | high | critical
+  deny_at: null            # refuse outright at or above this level
+  approvals: console       # console | auto | deny
+  allow: []                # tool globs that never prompt, e.g. ["filesystem.read_*"]
+  confirm: []              # tool globs that always prompt
+  deny: []                 # tool globs that are blocked entirely
+  allowed_paths: []        # restrict file tools to these roots (empty = home)
+  denied_paths:
+    - ~/.ssh
+    - ~/.gnupg
+  shell_allowlist: []      # non-empty = only these binaries may run
+  shell_denylist: [mkfs, dd, shutdown, reboot, fdisk, diskutil]
+  dry_run: false           # confirm every side effect, execute nothing
+
+# ---------------------------------------------------------------------------
+# Skills
+# ---------------------------------------------------------------------------
+skills:
+  enabled: ["*"]
+  disabled: []
+  paths: []                # extra folders scanned for skills
+  hot_reload: false
+  settings:
+    weather:
+      units: metric        # metric | imperial
+      default_location: null    # null = infer from IP (needs `location` permission)
+    # spotify:
+    #   client_id: ${SPOTIFY_CLIENT_ID}
+    #   client_secret: ${SPOTIFY_CLIENT_SECRET}
+    #   refresh_token: ${SPOTIFY_REFRESH_TOKEN}
+    # email:
+    #   imap_host: imap.gmail.com
+    #   smtp_host: smtp.gmail.com
+    #   username: ${EMAIL_USER}
+    #   password: ${EMAIL_APP_PASSWORD}
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+logging:
+  level: INFO              # DEBUG | INFO | WARNING | ERROR
+  debug: false             # shorthand for level=DEBUG + verbose console
+  json_file: true          # newline-delimited JSON under <data_dir>/logs
+  redact_secrets: true
+  log_prompts: true
+
+# ---------------------------------------------------------------------------
+# Autonomous background routines
+# ---------------------------------------------------------------------------
+scheduler:
+  enabled: false
+  tasks:
+    # - name: morning-brief
+    #   prompt: "Summarise today's calendar and the weather."
+    #   at: "08:00"
+    #   announce: true
+    # - name: inbox-triage
+    #   prompt: "Check for unread email and summarise anything urgent."
+    #   every: 30m

@@ -1,0 +1,156 @@
+# Packaged defaults for Glaze.
+#
+# These are the values Glaze uses when no user config file exists. Do NOT edit
+# this file to configure your installation — run `glaze config init` and edit
+# the generated ~/.config/glaze/config.yaml instead, which is layered on top of
+# this one.
+version: 1
+
+general:
+  assistant_name: Glaze
+  language: en
+  verbosity: normal
+
+llm:
+  # `local` points at Ollama, so a fresh install works offline with no API key.
+  default: local
+  fallbacks: []
+  roles: {}
+  stream: true
+  max_retries: 3
+  providers:
+    local:
+      type: ollama
+      model: llama3.1
+      base_url: http://localhost:11434
+      temperature: 0.2
+    openai:
+      type: openai
+      model: gpt-4o-mini
+      api_key: ${OPENAI_API_KEY}
+      temperature: 0.2
+    anthropic:
+      type: anthropic
+      model: claude-sonnet-4-5
+      api_key: ${ANTHROPIC_API_KEY}
+      temperature: 0.2
+      max_tokens: 4096
+    gemini:
+      type: gemini
+      model: gemini-2.0-flash
+      api_key: ${GEMINI_API_KEY}
+      temperature: 0.2
+    openrouter:
+      type: openrouter
+      model: anthropic/claude-sonnet-4.5
+      api_key: ${OPENROUTER_API_KEY}
+    lmstudio:
+      type: lmstudio
+      model: local-model
+      base_url: http://localhost:1234/v1
+    # Deterministic, offline, zero-dependency backend used by tests, `glaze
+    # doctor` and first-run demos. It never leaves the machine.
+    scripted:
+      type: scripted
+      model: scripted-v1
+
+agent:
+  max_iterations: 16
+  max_consecutive_errors: 3
+  parallel_tools: true
+  max_parallel_tools: 4
+  tool_timeout: 120
+  reflection: true
+  stream_responses: true
+  include_memory: true
+  planner:
+    mode: auto
+    max_steps: 12
+    allow_parallel: true
+    max_parallel: 3
+    replan_on_failure: true
+    max_replans: 2
+    step_retries: 2
+
+memory:
+  enabled: true
+  short_term_max_tokens: 6000
+  short_term_max_messages: 60
+  summarize_after_tokens: 4500
+  recall_top_k: 6
+  episodic: true
+  semantic: true
+  long_term: true
+  embeddings:
+    provider: hashing
+    dimensions: 384
+
+wakeword:
+  enabled: true
+  engine: auto
+  keyword: glaze
+  aliases: [glaze, glace, glazed]
+  sensitivity: 0.6
+  cooldown_s: 1.5
+  consecutive_frames: 1
+  push_to_talk: false
+  hotkey: ctrl+space
+  resume_listening_s: 8
+
+voice:
+  enabled: false
+  barge_in: true
+  greeting: "Yes?"
+  stt:
+    provider: auto
+    model: base
+    streaming: true
+  tts:
+    provider: auto
+    voice: default
+  vad:
+    backend: auto
+    silence_ms: 700
+
+vision:
+  enabled: true
+  capture_backend: auto
+  ocr_engine: auto
+  element_detection: true
+
+safety:
+  # Conservative by default: read, look and tell — but never write, execute or
+  # send without the user opting in.
+  permissions:
+    - filesystem.read
+    - system.info
+    - clipboard
+    - network
+    - notifications
+    - memory.write
+  confirm_at: high
+  approvals: console
+  approval_timeout_s: 120
+  deny: []
+  confirm: []
+  allow: []
+  shell_denylist: [mkfs, dd, shutdown, reboot, fdisk, diskutil]
+  dry_run: false
+
+skills:
+  enabled: ["*"]
+  disabled: []
+  autoload_builtin: true
+  hot_reload: false
+
+logging:
+  level: INFO
+  json_file: true
+  console: true
+  verbose: false
+  redact_secrets: true
+  log_prompts: true
+
+scheduler:
+  enabled: false
+  tasks: []

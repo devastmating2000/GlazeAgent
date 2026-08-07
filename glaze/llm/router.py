@@ -1,0 +1,450 @@
+"""The single entry point the rest of Glaze uses to talk to a model.
+
+:class:`LLMRouter` owns four concerns that would otherwise be smeared across
+every call site:
+
+* **role routing** — ``router.complete(..., role="planner")`` picks whichever
+  provider the config maps to that role;
+* **resilience** — retries with backoff, then failover down the configured
+  fallback chain, with typed errors deciding which is appropriate;
+* **capability levelling** — providers without native function calling are
+  driven through a JSON tool protocol, so the agent loop never has to care;
+* **observability** — every call is traced, timed, token-counted and (optionally)
+  logged with its full prompt.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+from glaze.config.schema import LLMConfig
+from glaze.core.errors import (
+    AuthenticationError,
+    LLMError,
+    ProviderNotFound,
+)
+from glaze.core.events import EventBus
+from glaze.core.utils.retry import RetryPolicy, retry_async
+from glaze.core.utils.text import extract_json, truncate
+from glaze.llm.base import (
+    ChatMessage,
+    ChunkType,
+    Completion,
+    CompletionChunk,
+    CompletionRequest,
+    FinishReason,
+    FunctionSchema,
+    LLMProvider,
+    Role,
+    ToolCall,
+)
+from glaze.llm.registry import create_provider
+from glaze.observability.logging import get_logger
+from glaze.observability.metrics import MetricsRegistry, get_metrics
+from glaze.observability.tracing import Tracer, get_tracer
+
+_log = get_logger("llm.router")
+
+#: Appended to the system prompt for providers without native tool calling.
+JSON_TOOL_PROTOCOL = """
+You can use tools. When you want to call one, reply with ONLY a JSON object:
+
+{"tool": "<tool name>", "arguments": {<arguments>}}
+
+Reply with plain text (no JSON) when you are answering the user directly.
+Never mix prose and the JSON call in the same reply.
+
+Available tools:
+{tools}
+""".strip()
+
+
+class LLMRouter:
+    """Provider-agnostic façade with retry, failover and capability levelling."""
+
+    def __init__(
+        self,
+        config: LLMConfig,
+        *,
+        events: EventBus | None = None,
+        metrics: MetricsRegistry | None = None,
+        tracer: Tracer | None = None,
+        http_client: Any = None,
+        log_prompts: bool = True,
+    ) -> None:
+        self.config = config
+        self._events = events
+        self._metrics = metrics or get_metrics()
+        self._tracer = tracer or get_tracer()
+        self._http = http_client
+        self._log_prompts = log_prompts
+        self._providers: dict[str, LLMProvider] = {}
+        self._retry = RetryPolicy(attempts=config.max_retries)
+
+    # -- provider access --------------------------------------------------- #
+    def provider(self, name: str | None = None, *, role: str | None = None) -> LLMProvider:
+        """Resolve (and lazily construct) a provider by name or role."""
+        key = name or (self.config.for_role(role) if role else self.config.default)
+        if key not in self._providers:
+            spec = self.config.providers.get(key)
+            if spec is None:
+                raise ProviderNotFound(
+                    f"provider {key!r} is not configured",
+                    details={"available": sorted(self.config.providers)},
+                )
+            self._providers[key] = create_provider(key, spec, http_client=self._http)
+            _log.debug(
+                "provider initialised",
+                extra={"provider": key, "type": spec.type, "model": spec.model},
+            )
+        return self._providers[key]
+
+    def chain(self, name: str | None = None, *, role: str | None = None) -> list[str]:
+        """Primary provider followed by its fallbacks, de-duplicated."""
+        primary = name or (self.config.for_role(role) if role else self.config.default)
+        ordered = [primary, *[f for f in self.config.fallbacks if f != primary]]
+        return [p for p in ordered if p in self.config.providers] or [primary]
+
+    # -- completion -------------------------------------------------------- #
+    async def complete(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: Sequence[FunctionSchema] = (),
+        role: str | None = None,
+        provider: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        json_mode: bool = False,
+        tool_choice: str | None = None,
+        stop: Sequence[str] = (),
+        extra: dict[str, Any] | None = None,
+    ) -> Completion:
+        """Complete once, retrying and failing over as configured."""
+        request = CompletionRequest(
+            messages=list(messages),
+            tools=list(tools),
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+            tool_choice=tool_choice,
+            stop=list(stop),
+            extra=extra or {},
+        )
+        last_error: Exception | None = None
+
+        for candidate in self.chain(provider, role=role):
+            backend = self.provider(candidate)
+            prepared, emulated = self._prepare(request, backend)
+            try:
+                completion = await retry_async(
+                    lambda b=backend, r=prepared: self._call(b, r, role),
+                    self._retry,
+                    on_retry=lambda exc, attempt, delay, p=candidate: self._on_retry(
+                        p, exc, attempt, delay
+                    ),
+                )
+            except AuthenticationError as exc:
+                # A bad key will not fix itself: skip straight to the next provider.
+                last_error = exc
+                _log.warning(
+                    "provider auth failed, failing over",
+                    extra={"provider": candidate, "error": str(exc)},
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 - try the next provider
+                last_error = exc
+                _log.warning(
+                    "provider call failed",
+                    extra={"provider": candidate, "error": str(exc)},
+                )
+                continue
+
+            if emulated:
+                completion = _parse_emulated_tool_call(completion)
+            return completion
+
+        raise LLMError(
+            f"all providers failed ({', '.join(self.chain(provider, role=role))})",
+            details={"last_error": str(last_error) if last_error else None},
+        ) from last_error
+
+    async def stream(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        tools: Sequence[FunctionSchema] = (),
+        role: str | None = None,
+        provider: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        json_mode: bool = False,
+        tool_choice: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> AsyncIterator[CompletionChunk]:
+        """Stream a completion from the primary provider.
+
+        Streaming does not retry mid-stream — partial output has already reached
+        the user.  A failure *before* the first chunk falls back to
+        :meth:`complete`, which does retry and fail over.
+        """
+        request = CompletionRequest(
+            messages=list(messages),
+            tools=list(tools),
+            temperature=temperature,
+            max_tokens=max_tokens,
+            json_mode=json_mode,
+            tool_choice=tool_choice,
+            extra=extra or {},
+        )
+        candidate = self.chain(provider, role=role)[0]
+        backend = self.provider(candidate)
+        prepared, emulated = self._prepare(request, backend)
+
+        if not backend.capabilities.streaming or not self.config.stream:
+            completion = await self.complete(
+                messages,
+                tools=tools,
+                role=role,
+                provider=provider,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                json_mode=json_mode,
+                tool_choice=tool_choice,
+                extra=extra,
+            )
+            if completion.text:
+                yield CompletionChunk(type=ChunkType.TEXT, text=completion.text)
+            for call in completion.tool_calls:
+                yield CompletionChunk(type=ChunkType.TOOL_CALL, tool_call=call)
+            yield CompletionChunk(type=ChunkType.DONE, completion=completion)
+            return
+
+        started = False
+        with self._tracer.span(
+            "llm.stream", provider=candidate, model=backend.model, role=role or "agent"
+        ) as span:
+            await self._emit("llm.request", provider=candidate, model=backend.model, role=role, stream=True)
+            try:
+                async for chunk in backend.stream(prepared):
+                    started = True
+                    if chunk.type is ChunkType.DONE and chunk.completion is not None:
+                        completion = chunk.completion
+                        if emulated:
+                            completion = _parse_emulated_tool_call(completion)
+                            chunk = CompletionChunk(type=ChunkType.DONE, completion=completion)
+                        self._record(completion, span, candidate, role)
+                    yield chunk
+            except Exception as exc:
+                span.record_error(exc)
+                if started:
+                    raise
+                _log.warning(
+                    "stream failed before first token; falling back to non-streaming",
+                    extra={"provider": candidate, "error": str(exc)},
+                )
+                completion = await self.complete(
+                    messages,
+                    tools=tools,
+                    role=role,
+                    provider=provider,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    json_mode=json_mode,
+                    tool_choice=tool_choice,
+                    extra=extra,
+                )
+                if completion.text:
+                    yield CompletionChunk(type=ChunkType.TEXT, text=completion.text)
+                for call in completion.tool_calls:
+                    yield CompletionChunk(type=ChunkType.TOOL_CALL, tool_call=call)
+                yield CompletionChunk(type=ChunkType.DONE, completion=completion)
+
+    async def complete_json(
+        self,
+        messages: Sequence[ChatMessage],
+        *,
+        role: str | None = None,
+        retries: int = 2,
+        **kwargs: Any,
+    ) -> Any:
+        """Complete and parse JSON, re-asking on malformed output.
+
+        Used by the planner and the reflector.  Returns ``None`` if the model
+        never produces parsable JSON, letting callers fall back gracefully
+        rather than crash a run.
+        """
+        conversation = list(messages)
+        for attempt in range(retries + 1):
+            completion = await self.complete(
+                conversation, role=role, json_mode=True, **kwargs
+            )
+            parsed = extract_json(completion.text)
+            if parsed is not None:
+                return parsed
+            if attempt == retries:
+                break
+            _log.debug("model returned non-JSON, re-asking", extra={"attempt": attempt + 1})
+            conversation = [
+                *conversation,
+                completion.to_message(),
+                ChatMessage.user(
+                    "That was not valid JSON. Reply with ONLY the JSON object, no prose, "
+                    "no code fences."
+                ),
+            ]
+        return None
+
+    # -- helpers ----------------------------------------------------------- #
+    def _prepare(
+        self, request: CompletionRequest, backend: LLMProvider
+    ) -> tuple[CompletionRequest, bool]:
+        """Adapt the request to the backend's capabilities.
+
+        Returns ``(request, emulated)`` where ``emulated`` means tool calls must
+        be parsed out of the text response afterwards.
+        """
+        if not request.tools or backend.capabilities.tools:
+            return request, False
+
+        catalogue = "\n".join(
+            f"- {tool.name}: {tool.description}\n  parameters: "
+            f"{json.dumps(tool.parameters.get('properties', {}), default=str)}"
+            for tool in request.tools
+        )
+        instructions = JSON_TOOL_PROTOCOL.replace("{tools}", catalogue)
+        messages = list(request.messages)
+        for index, message in enumerate(messages):
+            if message.role is Role.SYSTEM:
+                messages[index] = ChatMessage.system(f"{message.content}\n\n{instructions}")
+                break
+        else:
+            messages.insert(0, ChatMessage.system(instructions))
+
+        adapted = CompletionRequest(
+            messages=messages,
+            tools=[],
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+            top_p=request.top_p,
+            stop=request.stop,
+            json_mode=False,
+            extra=request.extra,
+        )
+        return adapted, True
+
+    async def _call(
+        self, backend: LLMProvider, request: CompletionRequest, role: str | None
+    ) -> Completion:
+        with self._tracer.span(
+            "llm.complete",
+            provider=backend.name,
+            model=backend.model,
+            role=role or "agent",
+            messages=len(request.messages),
+            tools=len(request.tools),
+        ) as span:
+            await self._emit(
+                "llm.request",
+                provider=backend.name,
+                model=backend.model,
+                role=role,
+                messages=len(request.messages),
+            )
+            if self._log_prompts:
+                _log.debug(
+                    "llm request",
+                    extra={
+                        "provider": backend.name,
+                        "model": backend.model,
+                        "role": role,
+                        "prompt": [m.to_dict() for m in request.messages],
+                    },
+                )
+            completion = await backend.complete(request)
+            self._record(completion, span, backend.name, role)
+            return completion
+
+    def _record(
+        self, completion: Completion, span: Any, provider: str, role: str | None
+    ) -> None:
+        self._metrics.increment("llm.calls", provider=provider, role=role or "agent")
+        self._metrics.record_tokens(completion.model or provider, completion.usage)
+        span.set(
+            prompt_tokens=completion.usage.prompt_tokens,
+            completion_tokens=completion.usage.completion_tokens,
+            finish_reason=completion.finish_reason.value,
+            tool_calls=len(completion.tool_calls),
+        )
+        if self._log_prompts:
+            _log.debug(
+                "llm response",
+                extra={
+                    "provider": provider,
+                    "model": completion.model,
+                    "finish_reason": completion.finish_reason.value,
+                    "tokens": completion.usage.to_dict(),
+                    "text": truncate(completion.text, 2000),
+                    "tool_calls": [c.to_dict() for c in completion.tool_calls],
+                },
+            )
+        if self._events is not None:
+            self._events.emit_nowait(
+                "llm.response",
+                source="llm",
+                provider=provider,
+                model=completion.model,
+                tokens=completion.usage.total_tokens,
+                tool_calls=[c.name for c in completion.tool_calls],
+                latency_s=round(completion.latency_s, 3),
+            )
+
+    def _on_retry(self, provider: str, exc: BaseException, attempt: int, delay: float) -> None:
+        self._metrics.increment("llm.retries", provider=provider)
+        _log.warning(
+            "retrying llm call",
+            extra={
+                "provider": provider,
+                "attempt": attempt,
+                "delay_s": round(delay, 2),
+                "error": str(exc),
+            },
+        )
+
+    async def _emit(self, name: str, **payload: Any) -> None:
+        if self._events is not None:
+            await self._events.emit(name, source="llm", **payload)
+
+    @property
+    def token_usage(self) -> dict[str, Any]:
+        return self._metrics.total_tokens.to_dict()
+
+    async def aclose(self) -> None:
+        for backend in self._providers.values():
+            try:
+                await backend.aclose()
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                pass
+        self._providers.clear()
+
+
+def _parse_emulated_tool_call(completion: Completion) -> Completion:
+    """Extract a ``{"tool": ..., "arguments": ...}`` object from plain text."""
+    payload = extract_json(completion.text)
+    if not isinstance(payload, dict):
+        return completion
+    name = payload.get("tool") or payload.get("name") or payload.get("function")
+    if not isinstance(name, str) or not name:
+        return completion
+    arguments = payload.get("arguments") or payload.get("args") or payload.get("parameters") or {}
+    if not isinstance(arguments, dict):
+        arguments = {"value": arguments}
+    completion.tool_calls = [ToolCall(name=name, arguments=arguments)]
+    completion.finish_reason = FinishReason.TOOL_CALLS
+    completion.text = ""
+    return completion
+
+
+__all__ = ["JSON_TOOL_PROTOCOL", "LLMRouter"]
