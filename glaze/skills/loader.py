@@ -23,7 +23,7 @@ import importlib.util
 import inspect
 import pkgutil
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +81,9 @@ class SkillLoader:
         self._context_factory = context_factory or (lambda name, settings: SkillContext(settings=settings))
         self.loaded: dict[str, LoadedSkill] = {}
         self.failures: list[SkillLoadFailure] = []
+        #: Module name → source file, for skills loaded from a path.
+        #: ``importlib.reload`` cannot re-find those, so reload re-executes the file.
+        self._module_paths: dict[str, Path] = {}
 
     # -- discovery --------------------------------------------------------- #
     def discover(self) -> list[tuple[str, Any, str]]:
@@ -125,9 +128,11 @@ class SkillLoader:
                     continue
                 module_name = f"glaze_skill_{entry.stem.replace('-', '_')}"
                 obj = self._import_path(module_name, module_path)
-                if obj is not None:
-                    if isinstance(obj, Skill) or (isinstance(obj, type) and issubclass(obj, Skill)):
-                        results.append((module_name, obj, str(entry)))
+                if obj is not None and (
+                    isinstance(obj, Skill)
+                    or (isinstance(obj, type) and issubclass(obj, Skill))
+                ):
+                    results.append((module_name, obj, str(entry)))
         return results
 
     def _discover_entry_points(self) -> list[tuple[str, Any, str]]:
@@ -167,6 +172,7 @@ class SkillLoader:
             self.failures.append(SkillLoadFailure(path.stem, str(exc), str(path)))
             _log.warning("skill import failed", extra={"path": str(path), "error": str(exc)})
             return None
+        self._module_paths[module_name] = path
         return _extract_skill(module)
 
     # -- loading ----------------------------------------------------------- #
@@ -271,17 +277,31 @@ class SkillLoader:
         module_name, source = loaded.module, loaded.source
         await self.unload(name)
 
-        module = sys.modules.get(module_name)
-        try:
-            module = importlib.reload(module) if module is not None else importlib.import_module(module_name)
-        except Exception as exc:  # noqa: BLE001
-            self.failures.append(SkillLoadFailure(name, f"reload failed: {exc}", source))
-            _log.warning("skill reload failed", extra={"skill": name, "error": str(exc)})
-            return None
+        file_path = self._module_paths.get(module_name)
+        if file_path is not None:
+            # Loaded from a path: re-execute the file. `importlib.reload` walks
+            # the meta path finders, which cannot locate a module created with
+            # `spec_from_file_location`.
+            sys.modules.pop(module_name, None)
+            candidate = self._import_path(module_name, file_path)
+            if candidate is None:
+                return None
+        else:
+            module = sys.modules.get(module_name)
+            try:
+                module = (
+                    importlib.reload(module)
+                    if module is not None
+                    else importlib.import_module(module_name)
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.failures.append(SkillLoadFailure(name, f"reload failed: {exc}", source))
+                _log.warning("skill reload failed", extra={"skill": name, "error": str(exc)})
+                return None
+            candidate = _extract_skill(module)
+            if candidate is None:
+                return None
 
-        candidate = _extract_skill(module)
-        if candidate is None:
-            return None
         skill = candidate() if isinstance(candidate, type) else candidate
         return await self._load_one(skill, module_name, source)
 
@@ -291,7 +311,7 @@ class SkillLoader:
 
     # -- introspection ----------------------------------------------------- #
     def manifests(self) -> list[SkillManifest]:
-        return sorted((l.manifest for l in self.loaded.values()), key=lambda m: m.name)
+        return sorted((entry.manifest for entry in self.loaded.values()), key=lambda m: m.name)
 
     def get(self, name: str) -> LoadedSkill | None:
         return self.loaded.get(name)

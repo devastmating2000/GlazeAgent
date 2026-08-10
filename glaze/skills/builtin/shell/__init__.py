@@ -18,7 +18,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from pydantic import Field
 

@@ -32,13 +32,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 class AgentContext:
     """Services the agent needs, injected once at construction."""
 
-    config: "AppConfig"
-    llm: "LLMRouter"
-    tools: "ToolRegistry"
-    executor: "ToolExecutor"
-    memory: "MemoryManager"
-    events: "EventBus | None" = None
-    policy: "SafetyPolicy | None" = None
+    config: AppConfig
+    llm: LLMRouter
+    tools: ToolRegistry
+    executor: ToolExecutor
+    memory: MemoryManager
+    events: EventBus | None = None
+    policy: SafetyPolicy | None = None
     http: Any = None
     session_id: str = field(default_factory=lambda: new_id("sess"))
 
@@ -78,7 +78,7 @@ class RunState:
     modality: Modality = Modality.TEXT
     status: TaskStatus = TaskStatus.PENDING
     iterations: int = 0
-    plan: "Plan | None" = None
+    plan: Plan | None = None
     tool_calls: list[ToolInvocation] = field(default_factory=list)
     usage: TokenUsage = field(default_factory=TokenUsage)
     answer: str = ""
@@ -114,19 +114,19 @@ class RunState:
     def record(self, invocation: ToolInvocation) -> None:
         self.tool_calls.append(invocation)
 
-    def finish(self, answer: str, *, status: TaskStatus = TaskStatus.SUCCEEDED) -> "RunState":
+    def finish(self, answer: str, *, status: TaskStatus = TaskStatus.SUCCEEDED) -> RunState:
         self.answer = answer
         self.status = status
         self.finished_at = utc_now()
         return self
 
-    def fail(self, error: str) -> "RunState":
+    def fail(self, error: str) -> RunState:
         self.error = error
         self.status = TaskStatus.FAILED
         self.finished_at = utc_now()
         return self
 
-    def cancel(self, reason: str = "cancelled") -> "RunState":
+    def cancel(self, reason: str = "cancelled") -> RunState:
         self.cancellation.cancel(reason)
         self.status = TaskStatus.CANCELLED
         self.error = reason

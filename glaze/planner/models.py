@@ -8,7 +8,6 @@ downstream steps to skip and which are unaffected).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -112,7 +111,7 @@ class Plan:
     def step(self, step_id: str) -> PlanStep | None:
         return next((s for s in self.steps if s.id == step_id), None)
 
-    def validate(self) -> "Plan":
+    def validate(self) -> Plan:
         """Check ids are unique, dependencies exist and the graph is acyclic."""
         seen: set[str] = set()
         for step in self.steps:
@@ -251,7 +250,7 @@ class Plan:
 
     # -- construction ------------------------------------------------------ #
     @classmethod
-    def from_dict(cls, payload: JSONObject, *, max_steps: int = 20) -> "Plan":
+    def from_dict(cls, payload: JSONObject, *, max_steps: int = 20) -> Plan:
         """Build a plan from model JSON, tolerating the usual sloppiness.
 
         Models return step ids as ints, ``depends_on`` as a string, or omit
@@ -298,7 +297,7 @@ class Plan:
         return plan.validate()
 
     @classmethod
-    def single_step(cls, goal: str, *, tool: str | None = None) -> "Plan":
+    def single_step(cls, goal: str, *, tool: str | None = None) -> Plan:
         """A trivial plan — used when planning is disabled or unnecessary."""
         return cls(
             goal=goal,

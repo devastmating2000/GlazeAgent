@@ -20,10 +20,11 @@ from __future__ import annotations
 import fnmatch
 import re
 import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from glaze.core.types import Permission, RiskLevel
 
@@ -351,14 +352,14 @@ class SafetyPolicy:
         for segment in segments:
             for pattern, reason in _HIGH_SHELL:
                 if pattern.search(segment):
-                    if RiskLevel.HIGH > worst:
+                    if worst < RiskLevel.HIGH:
                         worst, worst_reason = RiskLevel.HIGH, reason
                     break
             else:
                 binary = _base_command(segment)
                 if binary in _SAFE_SHELL:
                     continue
-                if RiskLevel.MEDIUM > worst:
+                if worst < RiskLevel.MEDIUM:
                     worst, worst_reason = RiskLevel.MEDIUM, f"unrecognised command {binary!r}"
         return worst, worst_reason
 

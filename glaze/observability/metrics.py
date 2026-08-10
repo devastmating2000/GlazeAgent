@@ -28,7 +28,7 @@ class TokenUsage:
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.completion_tokens
 
-    def add(self, other: "TokenUsage") -> "TokenUsage":
+    def add(self, other: TokenUsage) -> TokenUsage:
         self.prompt_tokens += other.prompt_tokens
         self.completion_tokens += other.completion_tokens
         self.cached_tokens += other.cached_tokens
@@ -44,7 +44,7 @@ class TokenUsage:
             "calls": self.calls,
         }
 
-    def __add__(self, other: "TokenUsage") -> "TokenUsage":
+    def __add__(self, other: TokenUsage) -> TokenUsage:
         return TokenUsage(
             prompt_tokens=self.prompt_tokens + other.prompt_tokens,
             completion_tokens=self.completion_tokens + other.completion_tokens,
@@ -104,7 +104,7 @@ class MetricsRegistry:
         with self._lock:
             self._timers[_key(name, labels)].observe(seconds)
 
-    def time(self, name: str, **labels: Any) -> "_TimerContext":
+    def time(self, name: str, **labels: Any) -> _TimerContext:
         """``with metrics.time("tool.execute", tool=name): ...``"""
         return _TimerContext(self, name, labels)
 
@@ -147,7 +147,7 @@ class _TimerContext:
     labels: dict[str, Any] = field(default_factory=dict)
     _watch: Stopwatch | None = None
 
-    def __enter__(self) -> "_TimerContext":
+    def __enter__(self) -> _TimerContext:
         self._watch = Stopwatch()
         return self
 
@@ -155,7 +155,7 @@ class _TimerContext:
         if self._watch is not None:
             self.registry.observe(self.name, self._watch.stop(), **self.labels)
 
-    async def __aenter__(self) -> "_TimerContext":
+    async def __aenter__(self) -> _TimerContext:
         return self.__enter__()
 
     async def __aexit__(self, *exc: object) -> None:

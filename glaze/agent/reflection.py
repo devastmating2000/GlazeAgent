@@ -11,9 +11,10 @@ genuinely open.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Sequence
+from typing import Any
 
 from glaze import prompts
 from glaze.core.utils.text import truncate
@@ -29,7 +30,7 @@ class NextAction(str, Enum):
     FINISH = "finish"
 
     @classmethod
-    def parse(cls, value: Any) -> "NextAction":
+    def parse(cls, value: Any) -> NextAction:
         try:
             return cls(str(value).strip().lower())
         except ValueError:

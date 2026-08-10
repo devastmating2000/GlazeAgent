@@ -14,10 +14,12 @@ Swap in :class:`APIEmbedder` (OpenAI / Ollama / LM Studio) via
 from __future__ import annotations
 
 import hashlib
+import itertools
 import math
 import re
 from collections import Counter
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from glaze.config.schema import EmbeddingsConfig
 from glaze.core.errors import ConfigError
@@ -63,7 +65,7 @@ class HashingEmbedder:
         lowered = text.lower()
         words = _TOKEN.findall(lowered)
         features: list[str] = list(words)
-        features.extend(f"{a}_{b}" for a, b in zip(words, words[1:], strict=False))
+        features.extend(f"{a}_{b}" for a, b in itertools.pairwise(words))
         compact = "".join(words)
         features.extend(compact[i : i + 4] for i in range(max(0, len(compact) - 3)))
         return features

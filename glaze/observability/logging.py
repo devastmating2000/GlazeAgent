@@ -22,12 +22,17 @@ import sys
 from collections.abc import Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from glaze.core.types import utc_now
 
 #: Correlation fields injected into every record emitted inside the context.
-_context: ContextVar[dict[str, Any]] = ContextVar("glaze_log_context", default={})
+# The default is never mutated in place: `log_context` copies, updates and
+# `.set()`s a new dict, so one shared empty mapping is safe here.
+_EMPTY_CONTEXT: Final[dict[str, Any]] = {}
+_context: ContextVar[dict[str, Any]] = ContextVar(
+    "glaze_log_context", default=_EMPTY_CONTEXT
+)
 
 _RESERVED = frozenset(
     {
@@ -141,6 +146,7 @@ class ConsoleFormatter(logging.Formatter):
 def configure_logging(
     *,
     level: str = "INFO",
+    console_level: str | None = None,
     directory: str | Path | None = None,
     json_file: bool = True,
     console: bool = True,
@@ -152,10 +158,15 @@ def configure_logging(
 ) -> logging.Logger:
     """Install Glaze's handlers on the ``glaze`` logger tree.
 
+    ``console_level`` is separate from ``level`` on purpose: the terminal should
+    stay quiet during normal use while the JSON log keeps the full record of
+    prompts, tool calls and timings. The logger itself is set to the more
+    permissive of the two so neither sink is starved.
+
     Idempotent: calling it twice replaces the handlers rather than duplicating
     output (important because the CLI and the embedded API both configure).
     """
-    global _configured  # noqa: PLW0603 - module-level handler installation
+    global _configured
 
     redactor = None
     if redact:
@@ -163,8 +174,11 @@ def configure_logging(
 
         redactor = get_redactor()
 
+    file_level = logging.DEBUG if (directory and json_file) else _level_of(level)
+    terminal_level = _level_of(console_level if console_level is not None else level)
+
     root = logging.getLogger("glaze")
-    root.setLevel(_level_of(level))
+    root.setLevel(min(_level_of(level), terminal_level, file_level))
     root.propagate = False
     for handler in list(root.handlers):
         root.removeHandler(handler)
@@ -180,7 +194,7 @@ def configure_logging(
             ConsoleFormatter(colour=use_colour, verbose=verbose, redactor=redactor)
         )
         stream.addFilter(context_filter)
-        stream.setLevel(_level_of(level))
+        stream.setLevel(terminal_level)
         root.addHandler(stream)
 
     if directory and json_file:

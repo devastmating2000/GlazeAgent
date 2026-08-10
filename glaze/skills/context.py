@@ -27,11 +27,11 @@ class SkillContext:
 
     #: This skill's slice of ``skills.settings.<name>``.
     settings: JSONObject = field(default_factory=dict)
-    config: "AppConfig | None" = None
-    events: "EventBus | None" = None
+    config: AppConfig | None = None
+    events: EventBus | None = None
     http: Any = None
-    llm: "LLMRouter | None" = None
-    memory: "MemoryManager | None" = None
+    llm: LLMRouter | None = None
+    memory: MemoryManager | None = None
     #: Per-skill writable directory, created on demand.
     data_dir: Path | None = None
 

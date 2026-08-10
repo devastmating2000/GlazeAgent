@@ -41,7 +41,7 @@ class ToolCall:
     id: str = field(default_factory=lambda: new_id("call"))
 
     @classmethod
-    def from_json_arguments(cls, name: str, raw: str | dict[str, Any], call_id: str | None = None) -> "ToolCall":
+    def from_json_arguments(cls, name: str, raw: str | dict[str, Any], call_id: str | None = None) -> ToolCall:
         """Build from a provider payload whose arguments may be a JSON string."""
         if isinstance(raw, str):
             try:
@@ -88,21 +88,21 @@ class ChatMessage:
     metadata: JSONObject = field(default_factory=dict)
 
     @classmethod
-    def system(cls, content: str) -> "ChatMessage":
+    def system(cls, content: str) -> ChatMessage:
         return cls(role=Role.SYSTEM, content=content)
 
     @classmethod
-    def user(cls, content: str, *, images: Sequence[ImagePart] = ()) -> "ChatMessage":
+    def user(cls, content: str, *, images: Sequence[ImagePart] = ()) -> ChatMessage:
         return cls(role=Role.USER, content=content, images=list(images))
 
     @classmethod
     def assistant(
         cls, content: str = "", *, tool_calls: Sequence[ToolCall] = ()
-    ) -> "ChatMessage":
+    ) -> ChatMessage:
         return cls(role=Role.ASSISTANT, content=content, tool_calls=list(tool_calls))
 
     @classmethod
-    def tool(cls, content: str, *, tool_call_id: str, name: str | None = None) -> "ChatMessage":
+    def tool(cls, content: str, *, tool_call_id: str, name: str | None = None) -> ChatMessage:
         return cls(role=Role.TOOL, content=content, tool_call_id=tool_call_id, name=name)
 
     @property

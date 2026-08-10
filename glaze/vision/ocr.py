@@ -8,8 +8,9 @@ labelled Save" into a coordinate the agent can click.  Every engine here returns
 from __future__ import annotations
 
 import io
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from glaze.core.errors import DependencyMissing
 from glaze.core.optional import have, which

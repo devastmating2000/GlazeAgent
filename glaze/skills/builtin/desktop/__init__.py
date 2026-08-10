@@ -13,8 +13,8 @@ garbage.
 
 from __future__ import annotations
 
-import asyncio
-from typing import Any, Literal, Sequence
+from collections.abc import Sequence
+from typing import Any, Literal
 
 from pydantic import Field
 

@@ -31,7 +31,7 @@ Factory = Callable[..., Any]
 
 
 class _Registration:
-    __slots__ = ("factory", "singleton", "instance", "takes_container")
+    __slots__ = ("factory", "instance", "singleton", "takes_container")
 
     def __init__(self, factory: Factory, singleton: bool) -> None:
         self.factory = factory
@@ -47,7 +47,7 @@ class _Registration:
 class Container:
     """Service locator used only at composition time, never inside business logic."""
 
-    def __init__(self, parent: "Container | None" = None) -> None:
+    def __init__(self, parent: Container | None = None) -> None:
         self._registry: dict[Key, _Registration] = {}
         self._parent = parent
         self._lock = threading.RLock()
@@ -59,7 +59,7 @@ class Container:
         factory: Factory,
         *,
         singleton: bool = True,
-    ) -> "Container":
+    ) -> Container:
         """Register ``factory`` under ``key``.
 
         The factory is called lazily on first resolve.  If it declares a
@@ -70,7 +70,7 @@ class Container:
             self._registry[key] = _Registration(factory, singleton)
         return self
 
-    def register_instance(self, key: Key, instance: Any) -> "Container":
+    def register_instance(self, key: Key, instance: Any) -> Container:
         """Register an already-constructed object."""
         reg = _Registration(lambda: instance, singleton=True)
         reg.instance = instance
@@ -78,10 +78,10 @@ class Container:
             self._registry[key] = reg
         return self
 
-    def register_type(self, cls: type[T], *, singleton: bool = True, **kwargs: Any) -> "Container":
+    def register_type(self, cls: type[T], *, singleton: bool = True, **kwargs: Any) -> Container:
         """Register ``cls`` keyed by itself, auto-wiring annotated constructor args."""
 
-        def factory(container: "Container") -> T:
+        def factory(container: Container) -> T:
             return container.build(cls, **kwargs)
 
         return self.register(cls, factory, singleton=singleton)
@@ -130,10 +130,7 @@ class Container:
         Parameters explicitly supplied in ``overrides`` win; parameters with
         defaults are left alone when they cannot be resolved.
         """
-        try:
-            hints = get_type_hints(cls.__init__)
-        except Exception:  # noqa: BLE001 - forward refs we cannot evaluate
-            hints = {}
+        hints = _safe_hints(cls.__init__)
         signature = inspect.signature(cls.__init__)
         kwargs: dict[str, Any] = {}
         for name, param in signature.parameters.items():
@@ -142,20 +139,48 @@ class Container:
             if name in overrides:
                 kwargs[name] = overrides[name]
                 continue
-            annotation = hints.get(name)
-            if annotation is not None and self.has(annotation):
-                kwargs[name] = self.resolve(annotation)
-            elif self.has(name):
-                kwargs[name] = self.resolve(name)
+            annotation = hints.get(name, param.annotation)
+            key = self._key_for(annotation, name)
+            if key is not None:
+                kwargs[name] = self.resolve(key)
             elif param.default is inspect.Parameter.empty:
                 raise ConfigError(
                     f"cannot auto-wire {cls.__name__}.{name}: nothing registered for "
-                    f"{annotation or name!r}"
+                    f"{annotation if annotation is not inspect.Parameter.empty else name!r}"
                 )
         return cls(**kwargs)
 
+    def _key_for(self, annotation: Any, name: str) -> Key | None:
+        """Find the registration matching a parameter's annotation or name.
+
+        Handles three cases, in order: a real type object; a **string**
+        annotation (the norm in this codebase, which uses
+        ``from __future__ import annotations``), matched against registered type
+        names; and finally the bare parameter name as a string key.
+        """
+        if annotation is not inspect.Parameter.empty and annotation is not None:
+            if isinstance(annotation, type) and self.has(annotation):
+                return annotation
+            if isinstance(annotation, str):
+                matched = self._find_type_by_name(annotation)
+                if matched is not None:
+                    return matched
+        if self.has(name):
+            return name
+        return None
+
+    def _find_type_by_name(self, type_name: str) -> type | None:
+        """Match a string annotation to a registered type by its ``__name__``."""
+        cleaned = type_name.strip().strip("'\"").split("[", 1)[0].rsplit(".", 1)[-1]
+        for key in self._registry:
+            if isinstance(key, type) and key.__name__ == cleaned:
+                return key
+        if self._parent is not None:
+            return self._parent._find_type_by_name(type_name)
+        return None
+
     # -- scoping ----------------------------------------------------------- #
-    def child(self) -> "Container":
+    def child(self) -> Container:
         """Create a scope that inherits, but cannot mutate, this container."""
         return Container(parent=self)
 
@@ -178,10 +203,7 @@ def inject(container: Container, func: Callable[..., T]) -> Callable[..., T]:
     functions trivially testable.
     """
     signature = inspect.signature(func)
-    try:
-        hints = get_type_hints(func)
-    except Exception:  # noqa: BLE001
-        hints = {}
+    hints = _safe_hints(func)
 
     def wrapper(*args: Any, **kwargs: Any) -> T:
         bound_names = set(kwargs)
@@ -191,14 +213,28 @@ def inject(container: Container, func: Callable[..., T]) -> Callable[..., T]:
         for name, param in signature.parameters.items():
             if name in bound_names or param.default is not inspect.Parameter.empty:
                 continue
-            annotation = hints.get(name)
-            if annotation is not None and container.has(annotation):
-                kwargs[name] = container.resolve(annotation)
+            key = container._key_for(hints.get(name, param.annotation), name)  # noqa: SLF001
+            if key is not None:
+                kwargs[name] = container.resolve(key)
         return func(*args, **kwargs)
 
     wrapper.__name__ = getattr(func, "__name__", "injected")
     wrapper.__doc__ = func.__doc__
     return wrapper
+
+
+def _safe_hints(func: Callable[..., Any]) -> dict[str, Any]:
+    """Resolve type hints, tolerating unresolvable forward references.
+
+    ``get_type_hints`` raises for annotations naming types that are not visible
+    from the function's module (locally-defined classes, TYPE_CHECKING imports).
+    Falling back to the raw string annotations keeps auto-wiring working —
+    :meth:`Container._key_for` matches those by type name.
+    """
+    try:
+        return get_type_hints(func)
+    except Exception:  # noqa: BLE001 - forward refs we cannot evaluate
+        return dict(getattr(func, "__annotations__", {}) or {})
 
 
 __all__ = ["Container", "inject"]

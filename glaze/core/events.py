@@ -64,7 +64,7 @@ class Subscription:
 
     pattern: str
     handler: EventHandler
-    bus: "EventBus"
+    bus: EventBus
     once: bool = False
     active: bool = True
 
@@ -73,7 +73,7 @@ class Subscription:
             self.active = False
             self.bus._remove(self)
 
-    def __enter__(self) -> "Subscription":
+    def __enter__(self) -> Subscription:
         return self
 
     def __exit__(self, *exc: object) -> None:

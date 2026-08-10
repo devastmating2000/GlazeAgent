@@ -18,10 +18,11 @@ Keeping one row type means one index, one search path and one retention policy.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Protocol, Sequence, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from glaze.core.types import JSONObject, new_id, utc_now
 
@@ -34,7 +35,7 @@ class MemoryKind(str, Enum):
     SUMMARY = "summary"
 
     @classmethod
-    def parse(cls, value: "str | MemoryKind") -> "MemoryKind":
+    def parse(cls, value: str | MemoryKind) -> MemoryKind:
         if isinstance(value, MemoryKind):
             return value
         return cls(str(value).strip().lower())

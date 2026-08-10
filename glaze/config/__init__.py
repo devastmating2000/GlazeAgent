@@ -29,9 +29,9 @@ from glaze.config.schema import (
 )
 
 __all__ = [
+    "CONFIG_SEARCH_PATHS",
     "AgentConfig",
     "AppConfig",
-    "CONFIG_SEARCH_PATHS",
     "EmbeddingsConfig",
     "GeneralConfig",
     "LLMConfig",

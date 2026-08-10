@@ -15,6 +15,7 @@ every call site:
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
@@ -423,10 +424,9 @@ class LLMRouter:
 
     async def aclose(self) -> None:
         for backend in self._providers.values():
-            try:
+            # Shutdown must not raise, whatever a provider does on close.
+            with contextlib.suppress(Exception):
                 await backend.aclose()
-            except Exception:  # noqa: BLE001 - shutdown must not raise
-                pass
         self._providers.clear()
 
 

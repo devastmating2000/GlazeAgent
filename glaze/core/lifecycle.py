@@ -156,7 +156,7 @@ class ServiceManager:
             finally:
                 entry.started = False
 
-    async def __aenter__(self) -> "ServiceManager":
+    async def __aenter__(self) -> ServiceManager:
         await self.start_all()
         return self
 

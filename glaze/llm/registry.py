@@ -85,7 +85,7 @@ def create_provider(
 
 def _load_entry_points() -> None:
     """Discover third-party providers exposed via entry points (once)."""
-    global _ENTRY_POINTS_LOADED  # noqa: PLW0603 - module-level cache
+    global _ENTRY_POINTS_LOADED
     if _ENTRY_POINTS_LOADED:
         return
     _ENTRY_POINTS_LOADED = True

@@ -46,7 +46,7 @@ class RiskLevel(int, Enum):
     """Potentially destructive to the system: format disks, run installers."""
 
     @classmethod
-    def parse(cls, value: "str | int | RiskLevel") -> "RiskLevel":
+    def parse(cls, value: str | int | RiskLevel) -> RiskLevel:
         if isinstance(value, RiskLevel):
             return value
         if isinstance(value, int):
@@ -90,7 +90,7 @@ class Permission(str, Enum):
     APP_CONTROL = "app.control"
 
     @classmethod
-    def parse(cls, value: "str | Permission") -> "Permission":
+    def parse(cls, value: str | Permission) -> Permission:
         if isinstance(value, Permission):
             return value
         normalised = str(value).strip().lower().replace("_", ".")

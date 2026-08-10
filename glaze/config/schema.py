@@ -30,6 +30,14 @@ class _Section(BaseModel):
 # --------------------------------------------------------------------------- #
 # Paths & general
 # --------------------------------------------------------------------------- #
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
 def _default_data_dir() -> Path:
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
@@ -55,7 +63,7 @@ class PathsConfig(_Section):
     )
 
     @model_validator(mode="after")
-    def _derive(self) -> "PathsConfig":
+    def _derive(self) -> PathsConfig:
         object.__setattr__(self, "data_dir", Path(self.data_dir).expanduser())
         for name, default in (
             ("logs_dir", self.data_dir / "logs"),
@@ -67,7 +75,7 @@ class PathsConfig(_Section):
         object.__setattr__(self, "workspace", Path(self.workspace).expanduser())
         return self
 
-    def ensure(self) -> "PathsConfig":
+    def ensure(self) -> PathsConfig:
         """Create the directories Glaze writes to."""
         for path in (self.data_dir, self.logs_dir, self.cache_dir, self.skills_dir):
             if path:
@@ -146,7 +154,7 @@ class LLMConfig(_Section):
     parallel_tool_calls: bool = True
 
     @model_validator(mode="after")
-    def _check_default_exists(self) -> "LLMConfig":
+    def _check_default_exists(self) -> LLMConfig:
         if self.providers and self.default not in self.providers:
             raise ValueError(
                 f"llm.default={self.default!r} is not defined in llm.providers "
@@ -452,7 +460,7 @@ class LoggingConfig(_Section):
     )
 
     @model_validator(mode="after")
-    def _apply_debug(self) -> "LoggingConfig":
+    def _apply_debug(self) -> LoggingConfig:
         if self.debug:
             object.__setattr__(self, "level", "DEBUG")
             object.__setattr__(self, "verbose", True)
@@ -499,14 +507,20 @@ class AppConfig(_Section):
     source_path: Path | None = Field(default=None, exclude=True)
 
     @model_validator(mode="after")
-    def _derive_paths(self) -> "AppConfig":
+    def _derive_paths(self) -> AppConfig:
         if self.logging.directory is None:
             self.logging.directory = self.paths.logs_dir
         if self.memory.database is None:
             self.memory.database = self.paths.data_dir / "memory.db"
         if not self.safety.allowed_paths:
-            # Default sandbox: the user's home tree. Explicit, and easy to widen.
-            self.safety.allowed_paths = [Path.home()]
+            # Default sandbox: the home tree plus wherever Glaze was launched
+            # from. Running it inside a project outside $HOME is normal, and
+            # silently refusing every file there is more confusing than useful.
+            roots = [Path.home()]
+            cwd = Path.cwd().resolve()
+            if not _is_within(cwd, Path.home()):
+                roots.append(cwd)
+            self.safety.allowed_paths = roots
         if self.paths.skills_dir and self.paths.skills_dir not in self.skills.paths:
             self.skills.paths = [*self.skills.paths, self.paths.skills_dir]
         return self

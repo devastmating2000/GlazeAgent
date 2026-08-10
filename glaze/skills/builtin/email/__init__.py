@@ -18,8 +18,9 @@ import email.utils
 import imaplib
 import smtplib
 import ssl
+from collections.abc import Sequence
 from email.message import EmailMessage
-from typing import Any, Sequence
+from typing import Any
 
 from pydantic import Field
 

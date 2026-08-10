@@ -22,7 +22,7 @@ from typing import Any
 
 from glaze.config.schema import MemoryConfig
 from glaze.core.events import EventBus
-from glaze.core.types import JSONObject, utc_now
+from glaze.core.types import JSONObject
 from glaze.core.utils.text import truncate
 from glaze.memory.base import MemoryKind, MemoryRecord, SearchResult
 from glaze.memory.embeddings import create_embedder
@@ -77,7 +77,7 @@ class MemoryManager:
             await closer()
         self._ready = False
 
-    async def __aenter__(self) -> "MemoryManager":
+    async def __aenter__(self) -> MemoryManager:
         await self.start()
         return self
 

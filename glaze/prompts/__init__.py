@@ -21,7 +21,7 @@ _override_dir: Path | None = None
 
 def set_override_directory(path: Path | str | None) -> None:
     """Point the loader at a user prompt directory (checked first)."""
-    global _override_dir  # noqa: PLW0603 - module-level configuration
+    global _override_dir
     _override_dir = Path(path).expanduser() if path else None
     load.cache_clear()
 

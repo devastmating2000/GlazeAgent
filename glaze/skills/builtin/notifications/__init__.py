@@ -9,7 +9,8 @@ through the CLI or the voice pipeline.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Literal, Sequence
+from collections.abc import Sequence
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -22,6 +23,9 @@ from glaze.tools.base import Tool, ToolArgs, ToolContext
 _log = get_logger("skills.notifications")
 
 URGENCY_MAP = {"low": "low", "normal": "normal", "critical": "critical"}
+
+#: Strong references to in-flight reminder tasks (see ReminderTool).
+_pending_reminders: set[asyncio.Task[None]] = set()
 
 
 async def send_notification(
@@ -136,7 +140,11 @@ class ReminderTool(Tool):
             await send_notification("Glaze reminder", args.message)
             await ctx.emit("reminder.fired", message=args.message)
 
-        asyncio.create_task(_fire(), name="glaze-reminder")
+        # Hold a strong reference: a task with no owner can be garbage-collected
+        # before it fires, which would make the reminder silently never arrive.
+        task = asyncio.create_task(_fire(), name="glaze-reminder")
+        _pending_reminders.add(task)
+        task.add_done_callback(_pending_reminders.discard)
         return {
             "message": args.message,
             "in_seconds": seconds,

@@ -81,7 +81,7 @@ class HttpResponse:
     def ok(self) -> bool:
         return 200 <= self.status < 300
 
-    def raise_for_status(self) -> "HttpResponse":
+    def raise_for_status(self) -> HttpResponse:
         if not self.ok:
             raise HttpError(
                 f"HTTP {self.status} for {self.url}",
@@ -354,7 +354,7 @@ class HttpClient:
             await self._httpx_client.aclose()
             self._httpx_client = None
 
-    async def __aenter__(self) -> "HttpClient":
+    async def __aenter__(self) -> HttpClient:
         return self
 
     async def __aexit__(self, *exc: object) -> None:
@@ -450,7 +450,7 @@ class FakeHttpClient:
         self.stream_payloads: list[str] = []
         self.backend = "fake"
 
-    def route(self, key: str, value: Any) -> "FakeHttpClient":
+    def route(self, key: str, value: Any) -> FakeHttpClient:
         self.routes[key] = value
         return self
 

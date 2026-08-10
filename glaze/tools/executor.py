@@ -36,7 +36,7 @@ from glaze.observability.metrics import MetricsRegistry, get_metrics
 from glaze.observability.tracing import Tracer, get_tracer
 from glaze.safety.approvals import ApprovalBroker, ApprovalRequest
 from glaze.safety.policy import SafetyPolicy
-from glaze.tools.base import Tool, ToolContext, ToolResult
+from glaze.tools.base import ToolContext, ToolResult
 from glaze.tools.registry import ToolRegistry
 
 _log = get_logger("tools.executor")

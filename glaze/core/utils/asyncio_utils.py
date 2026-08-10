@@ -65,7 +65,7 @@ async def periodic(
     func: Callable[[], Awaitable[None]],
     *,
     immediate: bool = False,
-    stop: "CancellationToken | None" = None,
+    stop: CancellationToken | None = None,
 ) -> None:
     """Call ``func`` every ``interval`` seconds until cancelled.
 

@@ -15,16 +15,17 @@ Two decisions live here:
 from __future__ import annotations
 
 import re
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from glaze import prompts
 from glaze.config.schema import PlannerConfig
 from glaze.core.errors import PlanValidationError
+from glaze.core.types import TaskStatus
 from glaze.llm.base import ChatMessage, FunctionSchema
 from glaze.observability.logging import get_logger
 from glaze.observability.tracing import Tracer, get_tracer
 from glaze.planner.models import Plan
-from glaze.core.types import TaskStatus
 
 _log = get_logger("planner")
 

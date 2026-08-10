@@ -99,7 +99,7 @@ class ConversationBuffer:
         return rendered
 
     # -- compaction -------------------------------------------------------- #
-    async def compact(self, llm: "LLMRouter | None" = None) -> bool:
+    async def compact(self, llm: LLMRouter | None = None) -> bool:
         """Compress old turns.  Returns ``True`` when anything was compacted."""
         if not self.needs_compaction:
             return False
@@ -177,4 +177,4 @@ def _fallback_summary(existing: str, messages: Sequence[ChatMessage]) -> str:
     return truncate(combined, 2000)
 
 
-__all__ = ["ConversationBuffer", "SUMMARY_PROMPT"]
+__all__ = ["SUMMARY_PROMPT", "ConversationBuffer"]

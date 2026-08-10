@@ -50,7 +50,7 @@ class RetryPolicy:
         return attempt < self.attempts and self.retry_on(exc)
 
     @classmethod
-    def none(cls) -> "RetryPolicy":
+    def none(cls) -> RetryPolicy:
         return cls(attempts=1)
 
 

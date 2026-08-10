@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Awaitable, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from glaze.core.types import RiskLevel, new_id, utc_now
 from glaze.observability.logging import get_logger
@@ -46,7 +47,7 @@ class ApprovalRequest:
         arguments: dict[str, Any] | None = None,
         *,
         session_id: str | None = None,
-    ) -> "ApprovalRequest":
+    ) -> ApprovalRequest:
         return cls(
             tool=tool,
             summary=decision.summary or f"run {tool}",

@@ -94,7 +94,7 @@ class Skill(ABC):
         """
 
     # -- lifecycle --------------------------------------------------------- #
-    async def setup(self, ctx: "SkillContext") -> None:
+    async def setup(self, ctx: SkillContext) -> None:
         """Prepare the skill.
 
         Receives its slice of configuration (``skills.settings.<name>``) plus
@@ -180,7 +180,7 @@ class SimpleSkill(Skill):
             built.append(entry() if isinstance(entry, type) else entry)
         return built
 
-    async def setup(self, ctx: "SkillContext") -> None:
+    async def setup(self, ctx: SkillContext) -> None:
         await super().setup(ctx)
         if self._on_setup is not None:
             result = self._on_setup(self, ctx)
@@ -188,4 +188,4 @@ class SimpleSkill(Skill):
                 await result
 
 
-__all__ = ["Skill", "SkillManifest", "SimpleSkill"]
+__all__ = ["SimpleSkill", "Skill", "SkillManifest"]

@@ -79,15 +79,15 @@ class ToolContext:
     optional so a tool can be unit-tested with ``ToolContext()``.
     """
 
-    config: "AppConfig | None" = None
-    events: "EventBus | None" = None
-    memory: "MemoryManager | None" = None
-    llm: "LLMRouter | None" = None
+    config: AppConfig | None = None
+    events: EventBus | None = None
+    memory: MemoryManager | None = None
+    llm: LLMRouter | None = None
     http: Any = None
     workspace: Path = field(default_factory=Path.cwd)
     session_id: str | None = None
     run_id: str | None = None
-    cancellation: "CancellationToken | None" = None
+    cancellation: CancellationToken | None = None
     #: Settings for the owning skill, from ``skills.settings.<skill>``.
     settings: JSONObject = field(default_factory=dict)
     #: Free-form per-run scratch space shared between tools in one task.
@@ -128,13 +128,13 @@ class ToolResult:
     artifacts: list[str] = field(default_factory=list)
 
     @classmethod
-    def success(cls, tool: str, output: Any = None, **metadata: Any) -> "ToolResult":
+    def success(cls, tool: str, output: Any = None, **metadata: Any) -> ToolResult:
         return cls(tool=tool, ok=True, output=output, metadata=metadata)
 
     @classmethod
     def failure(
         cls, tool: str, error: str, *, code: str | None = None, **metadata: Any
-    ) -> "ToolResult":
+    ) -> ToolResult:
         return cls(tool=tool, ok=False, error=error, error_code=code, metadata=metadata)
 
     def to_observation(self, *, limit: int = 8000) -> str:

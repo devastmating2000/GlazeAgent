@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from glaze.version import __version__, version_info
 
-__all__ = ["GlazeApp", "load_config", "__version__", "version_info"]
+__all__ = ["GlazeApp", "__version__", "load_config", "version_info"]
 
 
 def __getattr__(name: str):  # pragma: no cover - thin lazy-import shim

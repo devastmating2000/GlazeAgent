@@ -19,12 +19,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from glaze.core.types import new_id, utc_now
+from glaze.core.utils.timing import Stopwatch
 from glaze.observability.logging import get_logger
 from glaze.observability.metrics import MetricsRegistry, get_metrics
-from glaze.core.utils.timing import Stopwatch
 
 _log = get_logger("trace")
-_current_span: ContextVar["Span | None"] = ContextVar("glaze_current_span", default=None)
+_current_span: ContextVar[Span | None] = ContextVar("glaze_current_span", default=None)
 
 
 @dataclass
@@ -41,17 +41,17 @@ class Span:
     error: str | None = None
     _watch: Stopwatch = field(default_factory=Stopwatch, repr=False)
 
-    def set(self, **attributes: Any) -> "Span":
+    def set(self, **attributes: Any) -> Span:
         self.attributes.update(attributes)
         return self
 
-    def add_event(self, name: str, **attributes: Any) -> "Span":
+    def add_event(self, name: str, **attributes: Any) -> Span:
         self.events.append(
             {"name": name, "ts": utc_now().isoformat(), "attributes": attributes}
         )
         return self
 
-    def record_error(self, exc: BaseException) -> "Span":
+    def record_error(self, exc: BaseException) -> Span:
         self.status = "error"
         self.error = f"{type(exc).__name__}: {exc}"
         return self

@@ -28,14 +28,13 @@ from glaze import prompts
 from glaze.agent.context import AgentContext, RunState, ToolInvocation
 from glaze.agent.reflection import NextAction, Reflection, Reflector
 from glaze.core.errors import Cancelled
-from glaze.core.types import Modality, TaskStatus, new_id
+from glaze.core.types import Modality, TaskStatus
 from glaze.core.utils.text import truncate
 from glaze.llm.base import (
     ChatMessage,
     ChunkType,
     Completion,
     FunctionSchema,
-    Role,
     ToolCall,
 )
 from glaze.observability.logging import get_logger, log_context
@@ -310,17 +309,20 @@ class Agent:
         if state.cancelled:
             raise Cancelled(state.cancellation.reason or "cancelled")
 
-        if not report.succeeded and self.config.agent.planner.replan_on_failure:
-            if state.plan.revision < self.config.agent.planner.max_replans:
-                revised = await self.planner.replan(
-                    state.plan,
-                    failure=report.summary,
-                    tools=tools,
-                    context=memory_block,
-                )
-                state.plan = revised
-                await self._emit("agent.replanned", run_id=state.id, plan=revised.to_dict())
-                report = await self._scheduler.run(revised, cancellation=state.cancellation)
+        if (
+            not report.succeeded
+            and self.config.agent.planner.replan_on_failure
+            and state.plan.revision < self.config.agent.planner.max_replans
+        ):
+            revised = await self.planner.replan(
+                state.plan,
+                failure=report.summary,
+                tools=tools,
+                context=memory_block,
+            )
+            state.plan = revised
+            await self._emit("agent.replanned", run_id=state.id, plan=revised.to_dict())
+            report = await self._scheduler.run(revised, cancellation=state.cancellation)
 
         system = self._system_prompt(memory_block, plan=state.plan)
         answer = await self._final_answer(state, system, sink)
@@ -397,9 +399,20 @@ class Agent:
         sink: asyncio.Queue[str | None] | None,
         state: RunState,
     ) -> Completion:
-        """One model turn, streamed to ``sink`` when streaming is enabled."""
-        if sink is None or not self.config.agent.stream_responses:
+        """One model turn, streamed to ``sink`` when streaming is enabled.
+
+        With streaming disabled the sink still receives the finished text in one
+        piece: ``Agent.stream()`` promises to yield the assistant's words, and
+        that promise must not depend on a performance setting.
+        """
+        if sink is None:
             return await self.ctx.llm.complete(messages, tools=tools, role="agent")
+
+        if not self.config.agent.stream_responses:
+            completion = await self.ctx.llm.complete(messages, tools=tools, role="agent")
+            if completion.text:
+                await sink.put(completion.text)
+            return completion
 
         completion: Completion | None = None
         async for chunk in self.ctx.llm.stream(messages, tools=tools, role="agent"):

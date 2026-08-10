@@ -126,8 +126,16 @@ class SqliteMemoryStore:
                         (id, kind, key, content, metadata, importance, created_at,
                          updated_at, accessed_at, access_count, session_id, embedding)
                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                    -- Keyed records (preferences) upsert; unkeyed ones always insert.
-                    -- The conflict target must repeat the partial index predicate.
+                    -- Two upsert paths. Re-saving a loaded record (update())
+                    -- collides on the primary key; storing a preference under
+                    -- an existing key collides on the partial unique index,
+                    -- whose predicate the conflict target must repeat.
+                    ON CONFLICT(id) DO UPDATE SET
+                        content=excluded.content,
+                        metadata=excluded.metadata,
+                        importance=excluded.importance,
+                        updated_at=excluded.updated_at,
+                        embedding=excluded.embedding
                     ON CONFLICT(kind, key) WHERE key IS NOT NULL DO UPDATE SET
                         content=excluded.content,
                         metadata=excluded.metadata,
@@ -300,8 +308,9 @@ class SqliteMemoryStore:
                 score = vector_score
             else:
                 score = keyword_score
-            # Nudge important and frequently-used memories upward.
-            score *= 0.85 + 0.3 * record.importance
+            # Nudge important memories upward, but keep the score in 0..1 so it
+            # stays comparable across queries and readable in `glaze memory`.
+            score = min(1.0, score * (0.85 + 0.3 * record.importance))
             if score >= min_score:
                 results.append(SearchResult(record=record, score=round(score, 5)))
 
@@ -328,10 +337,11 @@ class SqliteMemoryStore:
                 return {}
             if not rows:
                 return {}
-            # bm25 rank is negative and unbounded; normalise into 0..1.
-            ranks = [abs(float(r["rank"])) for r in rows]
-            worst = max(ranks) or 1.0
-            return {row["id"]: 1.0 - (abs(float(row["rank"])) / worst) for row in rows}
+            # bm25 rank is negative and unbounded, and min-max scaling would
+            # give the worst (often only) match a score of exactly 0. Score by
+            # rank position instead: best ≈ 1.0, last = 1/n, never zero.
+            total = len(rows)
+            return {row["id"]: 1.0 - (position / total) for position, row in enumerate(rows)}
 
         def _like() -> dict[str, float]:
             scores: dict[str, float] = {}

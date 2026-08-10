@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from glaze.core.utils.text import approx_token_count
@@ -40,11 +40,7 @@ from glaze.observability.metrics import TokenUsage
 ScriptEntry = "Completion | str | ToolCall | Callable[[CompletionRequest], Completion]"
 
 _STOPWORDS = frozenset(
-    """
-    a an the my me i you your of for to in on at is are was were do does did can could
-    would should please just now what whats what's how hows tell show get give find
-    and or with from about into it its this that there here
-    """.split()
+    ["a", "an", "the", "my", "me", "i", "you", "your", "of", "for", "to", "in", "on", "at", "is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "should", "please", "just", "now", "what", "whats", "what's", "how", "hows", "tell", "show", "get", "give", "find", "and", "or", "with", "from", "about", "into", "it", "its", "this", "that", "there", "here"]
 )
 
 
@@ -75,12 +71,12 @@ class ScriptedProvider(LLMProvider):
         )
 
     # -- scripting API ----------------------------------------------------- #
-    def push(self, *entries: Any) -> "ScriptedProvider":
+    def push(self, *entries: Any) -> ScriptedProvider:
         """Queue responses. Accepts text, :class:`ToolCall`, :class:`Completion` or a callable."""
         self._script.extend(entries)
         return self
 
-    def push_tool_call(self, name: str, **arguments: Any) -> "ScriptedProvider":
+    def push_tool_call(self, name: str, **arguments: Any) -> ScriptedProvider:
         return self.push(ToolCall(name=name, arguments=arguments))
 
     @property
@@ -258,13 +254,15 @@ def _best_tool(
 
         name_hits = words & name_words
         description_hits = (words & description_words) - name_hits
-        # Partial credit for near-misses ("files" → "filesystem"), which are
-        # common because users say the domain, not the module name.
+        # Partial credit for near-misses, which are common because users say
+        # the domain rather than the module name: "files" → `filesystem`,
+        # "time" → `datetime`. Substring rather than prefix, since the useful
+        # word is often at the end of a compound name.
         prefix_hits = {
             word
             for word in words - name_hits
             if len(word) >= 4
-            and any(n.startswith(word) or word.startswith(n) for n in name_words if len(n) >= 4)
+            and any(word in n or n in word for n in name_words if len(n) >= 4)
         }
         if not name_hits and not description_hits and not prefix_hits:
             continue

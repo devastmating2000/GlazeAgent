@@ -17,8 +17,9 @@ so the caller (and the model) can decide whether to trust it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 
 from glaze.core.optional import have
 from glaze.core.utils.asyncio_utils import to_thread
@@ -294,4 +295,4 @@ def _score_contours(
     return best[1] if best else None
 
 
-__all__ = ["UIElement", "UIGrounder", "VLM_PROMPT"]
+__all__ = ["VLM_PROMPT", "UIElement", "UIGrounder"]

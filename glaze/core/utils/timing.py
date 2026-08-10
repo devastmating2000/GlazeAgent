@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Iterator
 
 
 @dataclass(slots=True)
@@ -19,7 +19,7 @@ class Stopwatch:
     _start: float = field(default_factory=time.perf_counter)
     _end: float | None = None
 
-    def reset(self) -> "Stopwatch":
+    def reset(self) -> Stopwatch:
         self._start = time.perf_counter()
         self._end = None
         return self
@@ -38,7 +38,7 @@ class Stopwatch:
     def elapsed_ms(self) -> float:
         return self.elapsed * 1000.0
 
-    def __enter__(self) -> "Stopwatch":
+    def __enter__(self) -> Stopwatch:
         return self.reset()
 
     def __exit__(self, *exc: object) -> None:

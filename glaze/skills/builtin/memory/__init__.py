@@ -8,7 +8,8 @@ handle, and they are the only way memory is *deleted*.
 
 from __future__ import annotations
 
-from typing import Any, Literal, Sequence
+from collections.abc import Sequence
+from typing import Any, Literal
 
 from pydantic import Field
 
