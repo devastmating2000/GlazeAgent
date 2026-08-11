@@ -8,8 +8,11 @@ diff view starts lying.
 
 The read routes are deliberately narrow: they exist so the UI can render a
 project without going through the agent for every keystroke. Anything that
-*changes* something goes through the agent's tools, with its permissions and its
-approvals — the UI has no privileged path to the filesystem.
+*changes* the machine goes through the agent's tools, with its permissions and
+its approvals — the UI has no privileged path to the filesystem or the shell.
+The two exceptions write only where the agent itself may: creating a project is
+checked against ``safety.allowed_paths``, and saving settings writes the config
+file the user's own settings came from.
 
 Path handling is the one place to be paranoid. Every path parameter is resolved
 and checked against the project root before anything is read, because a desktop
@@ -26,11 +29,12 @@ import os
 from pathlib import Path
 from typing import Any
 
-from glaze.core.errors import GlazeError
 from glaze.observability.logging import get_logger
-from glaze.server import protocol
+from glaze.server import protocol, vcs
 from glaze.server.bridge import Bridge, BridgeError
-from glaze.server.transport import Request, Response, Server, WebSocket
+from glaze.server.projects import ProjectError, ProjectStore, default_store_path
+from glaze.server.settings import SettingsError, SettingsService
+from glaze.server.transport import Refused, Request, Response, Server, WebSocket
 
 _log = get_logger("server.app")
 
@@ -45,6 +49,12 @@ HIDDEN = frozenset(
 
 #: Reading a gigabyte into an editor pane helps nobody.
 MAX_FILE_BYTES = 4 * 1024 * 1024
+
+#: Search stops here. A project-wide search is a convenience for finding the
+#: file you meant, not a code-analysis pass — the agent has tools for that.
+SEARCH_MAX_RESULTS = 200
+SEARCH_MAX_FILES = 4000
+SEARCH_MAX_FILE_BYTES = 1024 * 1024
 
 LANGUAGES = {
     ".py": "python", ".pyi": "python", ".js": "javascript", ".mjs": "javascript",
@@ -65,6 +75,8 @@ class DesktopServer:
     def __init__(self, app: Any, *, host: str = "127.0.0.1", port: int = 0) -> None:
         self.app = app
         self.bridge = Bridge(app)
+        self.settings = SettingsService(app)
+        self.projects = ProjectStore(default_store_path(app.config))
         self.transport = Server(host=host, port=port)
         self._register_routes()
 
@@ -81,6 +93,10 @@ class DesktopServer:
         # looking at. The executor holds the broker by reference, so swapping it
         # here redirects every approval for the life of the server.
         self.app.executor.approvals = self.bridge.approvals
+        # The folder the agent starts in is a project like any other; recording
+        # it means the launcher is never empty on a first run.
+        with contextlib.suppress(Exception):
+            self.projects.remember(self.project)
         await self.transport.start()
         return self
 
@@ -104,9 +120,28 @@ class DesktopServer:
             candidate = root / candidate
         resolved = candidate.resolve()
         if resolved != root and root not in resolved.parents:
-            raise GlazeError(
+            raise Refused(
                 f"{raw} is outside the open project — open that folder as a project "
                 "if you want to work in it"
+            )
+        return resolved
+
+    def _writable(self, raw: str) -> Path:
+        """Check a path the client wants written to, outside the open project.
+
+        Creating a project necessarily writes somewhere the project root does
+        not cover, so :meth:`_resolve` is the wrong test. The right one is the
+        sandbox the agent's own file tools obey — ``safety.allowed_paths``,
+        which the user configured and which defaults to their home tree. The
+        interface gets no wider reach than the agent it drives.
+        """
+        resolved = Path(raw).expanduser().resolve()
+        policy = getattr(self.app, "policy", None)
+        check = getattr(policy, "check_path", None)
+        if check is not None and check(resolved) is not None:
+            raise Refused(
+                f"{resolved} is outside the folders Glaze may write to "
+                "(safety.allowed_paths)"
             )
         return resolved
 
@@ -125,7 +160,7 @@ class DesktopServer:
             return Response.json(
                 {
                     "assistant": self.app.config.general.assistant_name,
-                    "model": self.app.config.llm.default,
+                    **self.settings.summary(),
                     "project": {"path": str(self.project), "name": self.project.name},
                     "skills": len(self.app.skills.loaded),
                     "tools": len(self.app.registry),
@@ -257,7 +292,153 @@ class DesktopServer:
                 resolved = await self.bridge.open_project(str(body.get("path", "")))
             except BridgeError as exc:
                 return Response.error(400, exc.message)
+            self.projects.remember(resolved)
             return Response.json({"path": str(resolved), "name": resolved.name})
+
+        # -- projects ----------------------------------------------------------- #
+        @route("GET", "/api/projects")
+        async def list_projects(_request: Request) -> Response:
+            listing = await asyncio.to_thread(self.projects.all)
+            return Response.json(
+                {
+                    "projects": listing,
+                    "current": str(self.project),
+                    "home": str(Path.home()),
+                    "templates": sorted(_templates()),
+                }
+            )
+
+        @route("POST", "/api/projects")
+        async def change_projects(request: Request) -> Response:
+            """Create, forget or pin a project.
+
+            Opening one stays on ``/api/project`` — it moves the agent, which is
+            a different kind of act from editing a list of folders.
+            """
+            body = request.json() or {}
+            action = str(body.get("action", "create"))
+            try:
+                if action == "create":
+                    self._writable(str(body.get("parent") or Path.home()))
+                    project = await asyncio.to_thread(
+                        self.projects.create,
+                        str(body.get("parent") or Path.home()),
+                        str(body.get("name", "")),
+                        template=str(body.get("template", "empty")),
+                        git=bool(body.get("git", True)),
+                        readme=bool(body.get("readme", True)),
+                    )
+                    if body.get("open", True):
+                        await self.bridge.open_project(str(project.path))
+                    return Response.json({"project": project.to_dict(), "projects": self.projects.all()})
+                if action == "forget":
+                    self.projects.forget(str(body.get("path", "")))
+                elif action == "pin":
+                    self.projects.pin(str(body.get("path", "")), bool(body.get("pinned", True)))
+                else:
+                    return Response.error(400, f"unknown action {action!r}")
+            except (ProjectError, BridgeError) as exc:
+                return Response.error(400, exc.message)
+            return Response.json({"projects": self.projects.all()})
+
+        # -- version control ----------------------------------------------------- #
+        @route("GET", "/api/git")
+        async def git_status(_request: Request) -> Response:
+            payload = await vcs.status(self.project)
+            payload["log"] = await vcs.log(self.project, 12)
+            return Response.json(payload)
+
+        @route("GET", "/api/git/diff")
+        async def git_diff(request: Request) -> Response:
+            path = request.param("path")
+            if path:
+                # Resolving proves it is inside the project; git wants it relative.
+                path = str(self._resolve(path).relative_to(self.project))
+            staged = request.param("staged") in {"1", "true", "yes"}
+            return Response.json(await vcs.diff(self.project, path, staged=staged))
+
+        # -- search --------------------------------------------------------------- #
+        @route("GET", "/api/search")
+        async def search(request: Request) -> Response:
+            query = request.param("q")
+            if len(query) < 2:
+                return Response.json({"query": query, "files": [], "matches": []})
+            root = self.project
+            files, matches = await asyncio.to_thread(
+                _search, root, query, request.param("kind", "all")
+            )
+            return Response.json({"query": query, "files": files, "matches": matches})
+
+        # -- settings -------------------------------------------------------------- #
+        @route("GET", "/api/config")
+        async def read_config(_request: Request) -> Response:
+            return Response.json(
+                {
+                    "sections": self.settings.sections(),
+                    "source": str(self.app.config.source_path or ""),
+                    "summary": self.settings.summary(),
+                }
+            )
+
+        @route("POST", "/api/config")
+        async def write_config(request: Request) -> Response:
+            body = request.json() or {}
+            if body.get("action") == "save":
+                try:
+                    path = await asyncio.to_thread(self.settings.save, path=body.get("path"))
+                except OSError as exc:
+                    return Response.error(400, f"could not write the config file: {exc}")
+                return Response.json({"saved": str(path)})
+            try:
+                result = self.settings.patch(
+                    str(body.get("section", "")), dict(body.get("values") or {})
+                )
+            except SettingsError as exc:
+                return Response.error(400, exc.message)
+            if body.get("persist"):
+                with contextlib.suppress(OSError):
+                    result["saved"] = str(self.settings.save())
+            await self._announce("config", {"section": result["section"]})
+            return Response.json(result)
+
+        @route("GET", "/api/providers")
+        async def read_providers(_request: Request) -> Response:
+            return Response.json(self.settings.providers())
+
+        @route("POST", "/api/providers")
+        async def write_providers(request: Request) -> Response:
+            body = request.json() or {}
+            action = str(body.get("action", "save"))
+            name = str(body.get("name", ""))
+            try:
+                if action == "select":
+                    payload = await self.settings.select_provider(name)
+                elif action == "model":
+                    payload = await self.settings.set_model(name, str(body.get("model", "")))
+                elif action == "save":
+                    payload = await self.settings.upsert_provider(
+                        name, dict(body.get("values") or {})
+                    )
+                elif action == "remove":
+                    payload = await self.settings.remove_provider(name)
+                elif action == "roles":
+                    payload = await self.settings.set_roles(dict(body.get("roles") or {}))
+                elif action == "fallbacks":
+                    payload = await self.settings.set_fallbacks(
+                        [str(item) for item in body.get("fallbacks") or []]
+                    )
+                elif action == "test":
+                    return Response.json(await self.settings.probe(name))
+                else:
+                    return Response.error(400, f"unknown action {action!r}")
+            except SettingsError as exc:
+                return Response.error(400, exc.message)
+
+            if body.get("persist", True):
+                with contextlib.suppress(OSError):
+                    payload["saved"] = str(self.settings.save())
+            await self._announce("providers", self.settings.summary())
+            return Response.json(payload)
 
         @route("GET", "/api/suggestions")
         async def suggestions(_request: Request) -> Response:
@@ -273,6 +454,10 @@ class DesktopServer:
             await self._serve_socket(connection)
 
     # -- websocket --------------------------------------------------------------- #
+    async def _announce(self, scope: str, summary: dict[str, Any]) -> None:
+        """Tell the connected UI that configuration moved."""
+        await self.bridge.send(protocol.settings_changed(scope, summary))
+
     async def _serve_socket(self, connection: WebSocket) -> None:
         await self.bridge.attach(connection)
         try:
@@ -327,6 +512,78 @@ def _walk_tree(root: Path, depth: int) -> list[dict[str, Any]]:
             node["language"] = LANGUAGES.get(Path(child.name).suffix.lower(), "")
         entries.append(node)
     return entries
+
+
+def _templates() -> list[str]:
+    from glaze.server.projects import TEMPLATES
+
+    return list(TEMPLATES)
+
+
+def _search(root: Path, query: str, kind: str = "all") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Find files by name and lines by content, in one walk.
+
+    Both halves come back from one traversal because the palette shows them
+    together, and walking a repository twice to answer one keystroke is the kind
+    of thing that makes a search box feel slow.
+
+    Matching is case-insensitive substring, not regex. Someone typing into a
+    palette wants the file called ``router``; making them escape a dot to find
+    ``client.ts`` is a worse trade than losing regex.
+    """
+    needle = query.lower()
+    files: list[dict[str, Any]] = []
+    matches: list[dict[str, Any]] = []
+    want_content = kind in {"all", "content"}
+    want_names = kind in {"all", "files"}
+    seen = 0
+
+    for directory, subdirectories, names in os.walk(root):
+        subdirectories[:] = [
+            name for name in subdirectories if name not in HIDDEN and not name.startswith(".")
+        ]
+        for name in names:
+            if name.startswith(".") or seen >= SEARCH_MAX_FILES:
+                continue
+            seen += 1
+            path = Path(directory) / name
+            relative = str(path.relative_to(root))
+
+            if want_names and needle in relative.lower() and len(files) < SEARCH_MAX_RESULTS:
+                files.append(
+                    {
+                        "path": str(path),
+                        "relative": relative,
+                        "name": name,
+                        "language": LANGUAGES.get(path.suffix.lower(), ""),
+                    }
+                )
+
+            if not want_content or len(matches) >= SEARCH_MAX_RESULTS:
+                continue
+            try:
+                if path.stat().st_size > SEARCH_MAX_FILE_BYTES:
+                    continue
+                content = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue  # binary, unreadable, or gone since the walk started
+            if needle not in content.lower():
+                continue
+            for number, line in enumerate(content.splitlines(), start=1):
+                if needle in line.lower():
+                    matches.append(
+                        {
+                            "path": str(path),
+                            "relative": relative,
+                            "line": number,
+                            "text": line.strip()[:200],
+                        }
+                    )
+                    if len(matches) >= SEARCH_MAX_RESULTS:
+                        break
+
+    files.sort(key=lambda entry: (len(str(entry["relative"])), str(entry["relative"])))
+    return files, matches
 
 
 def _read_text(path: Path) -> str | None:
@@ -387,4 +644,11 @@ def _changeset_diff(changeset_id: str) -> dict[str, Any] | None:
     }
 
 
-__all__ = ["HIDDEN", "LANGUAGES", "MAX_FILE_BYTES", "DesktopServer"]
+__all__ = [
+    "HIDDEN",
+    "LANGUAGES",
+    "MAX_FILE_BYTES",
+    "SEARCH_MAX_FILES",
+    "SEARCH_MAX_RESULTS",
+    "DesktopServer",
+]

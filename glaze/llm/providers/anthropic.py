@@ -46,6 +46,7 @@ class AnthropicProvider(LLMProvider):
     """api.anthropic.com/v1/messages."""
 
     default_base_url = "https://api.anthropic.com/v1"
+    requires_api_key = True
 
     def __init__(
         self,

@@ -12,7 +12,8 @@ export type Handshake = { url: string; token: string };
 
 export type ServerEvent =
   | { type: "hello"; protocol: number; session: string; project: string; assistant: string;
-      model: string; skills: number; tools: number; capabilities: Record<string, boolean> }
+      model: string; provider: string; skills: number; tools: number;
+      capabilities: Record<string, boolean> }
   | { type: "token"; run: string; text: string }
   | { type: "event"; event: string; source: string | null; activity: boolean; data: Record<string, unknown> }
   | { type: "run.started"; run: string; prompt: string }
@@ -21,6 +22,7 @@ export type ServerEvent =
   | { type: "approval.request"; request: string; tool: string; summary: string;
       risk: string; reason: string; arguments: Record<string, unknown> }
   | { type: "project"; path: string; name: string }
+  | { type: "settings"; scope: string; summary: Record<string, unknown> }
   | { type: "error"; message: string; detail?: string }
   | { type: "pong" };
 
@@ -28,7 +30,101 @@ export type Listener = (message: ServerEvent & { id: string; at: string }) => vo
 export type StatusListener = (status: "connecting" | "open" | "closed") => void;
 
 /** The protocol version this build understands. A mismatch is refused loudly. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+
+// -- shapes the read routes return ------------------------------------------ //
+
+export type ProviderRow = {
+  name: string;
+  type: string;
+  model: string;
+  base_url: string;
+  has_key: boolean;
+  key_hint: string;
+  temperature: number;
+  max_tokens: number | null;
+  active: boolean;
+  fallback: boolean;
+  roles: string[];
+  models: string[];
+};
+
+export type ProviderType = {
+  type: string;
+  requires_key: boolean;
+  default_base_url: string;
+  local: boolean;
+  models: string[];
+};
+
+export type Providers = {
+  default: string;
+  providers: ProviderRow[];
+  fallbacks: string[];
+  roles: Record<string, string>;
+  types: ProviderType[];
+  stream: boolean;
+  source: string;
+};
+
+/** A JSON-schema fragment, only as much of it as the settings form reads. */
+export type FieldSchema = {
+  type?: string | string[];
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  anyOf?: FieldSchema[];
+  allOf?: FieldSchema[];
+  items?: FieldSchema;
+  $ref?: string;
+  minimum?: number;
+  maximum?: number;
+  properties?: Record<string, FieldSchema>;
+  $defs?: Record<string, FieldSchema>;
+};
+
+export type ConfigSection = {
+  name: string;
+  title: string;
+  description: string;
+  schema: FieldSchema;
+  values: Record<string, unknown>;
+};
+
+export type ProjectRow = {
+  path: string;
+  name: string;
+  pinned: boolean;
+  opened_at: string;
+  opens: number;
+  exists: boolean;
+  kinds?: string[];
+  git?: boolean;
+  branch?: string;
+};
+
+export type GitFile = {
+  path: string;
+  name: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  original: string;
+};
+
+export type GitStatus = {
+  repository: boolean;
+  branch: string;
+  ahead?: number;
+  behind?: number;
+  last_commit?: string;
+  files: GitFile[];
+  clean: boolean;
+  staged?: number;
+  untracked?: number;
+  log?: { hash: string; author: string; when: string; subject: string }[];
+};
 
 export class AgentClient {
   private socket: WebSocket | null = null;

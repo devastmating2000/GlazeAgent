@@ -34,6 +34,7 @@ from glaze.observability.metrics import TokenUsage
 @register_provider("google")
 class GeminiProvider(LLMProvider):
     default_base_url = "https://generativelanguage.googleapis.com/v1beta"
+    requires_api_key = True
 
     def __init__(
         self,

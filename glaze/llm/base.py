@@ -263,6 +263,16 @@ class LLMProvider(ABC):
     #: Registry key, e.g. ``"openai"``.
     type_name: str = "base"
 
+    #: Endpoint used when configuration does not name one.  Declared here rather
+    #: than per-adapter because a front-end configuring a provider needs to show
+    #: what it will talk to *before* the adapter is ever constructed.
+    default_base_url: str = ""
+
+    #: Whether a credential is mandatory.  Local backends say False, which is
+    #: what lets an interface hide the key field for Ollama and demand it for
+    #: OpenAI without hard-coding a list of names.
+    requires_api_key: bool = False
+
     def __init__(self, name: str, model: str, **options: Any) -> None:
         self.name = name
         self.model = model

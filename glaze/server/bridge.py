@@ -213,12 +213,19 @@ class Bridge:
         self.socket = socket
         if self.app.events is not None and self._subscription is None:
             self._subscription = self.app.events.subscribe("*", self._on_event)
+        llm = self.app.config.llm
+        active = llm.providers.get(llm.default)
         await self.send(
             protocol.hello(
                 session_id=self.current.id,
                 project=str(self.project),
                 assistant=self.app.config.general.assistant_name,
-                model=self.app.config.llm.default,
+                # The model is what the user chose; the provider is what it runs
+                # on. Showing "gpt-4o" without saying whether that is OpenAI or
+                # a local endpoint pretending to be it is a way to lose an
+                # afternoon.
+                model=active.model if active else llm.default,
+                provider=llm.default,
                 skills=len(self.app.skills.loaded),
                 tools=len(self.app.registry),
                 capabilities={
@@ -226,6 +233,8 @@ class Bridge:
                     "triggers": getattr(self.app, "triggers", None) is not None,
                     "voice": self.app.config.voice.enabled,
                     "planning": self.app.config.agent.planner.mode != "never",
+                    "git": True,
+                    "settings": True,
                 },
             )
         )

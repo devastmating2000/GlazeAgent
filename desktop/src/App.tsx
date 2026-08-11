@@ -2,13 +2,13 @@
  * The window.
  *
  *   ┌────────────────────────────────────────────────────────┐
- *   │ title bar · project                                    │
+ *   │ title bar · project · model · settings                 │
  *   ├────────┬───────────────────────────┬───────────────────┤
  *   │ rail   │ chat                      │ activity          │
  *   │ ·      ├───────────────────────────┼───────────────────┤
- *   │ tree   │ code / diff               │ detail            │
+ *   │ tree   │ code / diff / changes     │ detail            │
  *   ├────────┴───────────────────────────┴───────────────────┤
- *   │ status                                                 │
+ *   │ status · branch · model                                │
  *   └────────────────────────────────────────────────────────┘
  *
  * The agent is the centre column and everything else explains it: what it did
@@ -16,23 +16,32 @@
  *
  * This component holds no agent logic. It reads state produced by `useAgent`
  * from the event stream, and the only thing it does on its own is fetch the
- * read-only views — the tree, a file, a diff — that make the panels renderable.
+ * read-only views — the tree, a file, a diff, the working tree — that make the
+ * panels renderable. Everything that *changes* something is a request the agent
+ * answers, never a decision taken here.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import type { Handshake } from "./api/client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { GitStatus, Handshake } from "./api/client";
 import { useAgent, type Activity } from "./state/useAgent";
 import { ActivityDetail, ActivityList } from "./components/Activity";
 import { ApprovalDialog } from "./components/Approval";
 import { Composer, Transcript } from "./components/Chat";
 import { CodeView, DiffView, type DiffFile, type FileView } from "./components/Code";
-import { FileTree, Sessions, type TreeNode } from "./components/Explorer";
+import { Changes, FileTree, Sessions, type TreeNode } from "./components/Explorer";
+import { Palette, type Command } from "./components/Palette";
+import { ProjectDialog } from "./components/Projects";
+import { SettingsDialog } from "./components/Settings";
 import { Empty, Panel, StatusBar, TitleBar } from "./components/Shell";
 
 type Boot =
   | { phase: "starting" }
   | { phase: "ready"; handshake: Handshake }
   | { phase: "failed"; message: string };
+
+type Overlay = null | { kind: "settings"; tab?: string } | { kind: "projects" } | { kind: "palette" };
+
+type Bottom = "code" | "diff" | "working";
 
 export function App() {
   const [boot, setBoot] = useState<Boot>({ phase: "starting" });
@@ -92,8 +101,14 @@ function Workspace({ handshake }: { handshake: Handshake }) {
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof loadSessions>>>([]);
   const [file, setFile] = useState<FileView | null>(null);
+  const [highlight, setHighlight] = useState<number | undefined>(undefined);
   const [diff, setDiff] = useState<DiffFile[]>([]);
-  const [bottom, setBottom] = useState<"code" | "diff">("code");
+  const [diffLabel, setDiffLabel] = useState("");
+  const [working, setWorking] = useState<DiffFile[]>([]);
+  const [git, setGit] = useState<GitStatus | null>(null);
+  const [changedFile, setChangedFile] = useState<string | null>(null);
+  const [bottom, setBottom] = useState<Bottom>("code");
+  const [overlay, setOverlay] = useState<Overlay>(null);
 
   async function loadSessions() {
     const payload = await agent.api.get<{ sessions: never[] }>("/api/sessions");
@@ -109,13 +124,41 @@ function Workspace({ handshake }: { handshake: Handshake }) {
     }
   }, [agent.api]);
 
+  const refreshGit = useCallback(async () => {
+    try {
+      setGit(await agent.api.get<GitStatus>("/api/git"));
+    } catch {
+      setGit(null);
+    }
+  }, [agent.api]);
+
+  const refreshWorking = useCallback(
+    async (path?: string) => {
+      try {
+        const payload = await agent.api.get<{ files: DiffFile[] }>(
+          "/api/git/diff",
+          path ? { path } : {}
+        );
+        setWorking(payload.files);
+      } catch {
+        setWorking([]);
+      }
+    },
+    [agent.api]
+  );
+
   const refreshChanges = useCallback(async () => {
     try {
-      const payload = await agent.api.get<{ changesets: { id: string }[] }>("/api/changes");
+      const payload = await agent.api.get<{ changesets: { id: string; label?: string }[] }>(
+        "/api/changes"
+      );
       const latest = payload.changesets.at(-1);
       if (!latest) return;
-      const detail = await agent.api.get<{ files: DiffFile[] }>("/api/diff", { id: latest.id });
+      const detail = await agent.api.get<{ files: DiffFile[]; label?: string }>("/api/diff", {
+        id: latest.id,
+      });
       setDiff(detail.files);
+      setDiffLabel(detail.label ?? latest.label ?? "");
       // A change the agent just made is the most interesting thing on screen;
       // switching to it beats making the user notice a badge.
       setBottom("diff");
@@ -127,26 +170,34 @@ function Workspace({ handshake }: { handshake: Handshake }) {
   useEffect(() => {
     if (state.status !== "open") return;
     void refreshTree();
+    void refreshGit();
     void loadSessions().then(setSessions);
-  }, [state.status, state.project.path, refreshTree]);
+  }, [state.status, state.project.path, refreshTree, refreshGit]);
 
-  // Edits land as tool calls; when one finishes, the diff and the tree may both
-  // be stale. Refreshing on the event rather than on a timer keeps the panels
-  // honest without polling a filesystem nobody is looking at.
+  // Edits land as tool calls; when one finishes, the diff, the tree and the
+  // working tree may all be stale. Refreshing on the event rather than on a
+  // timer keeps the panels honest without polling a filesystem nobody is
+  // looking at.
   useEffect(() => {
     const last = state.activity.at(-1);
     if (!last || last.state === "running") return;
-    if (last.tool?.startsWith("edit.") || last.tool?.startsWith("filesystem.")) {
+    if (
+      last.tool?.startsWith("edit.") ||
+      last.tool?.startsWith("filesystem.") ||
+      last.tool?.startsWith("git.")
+    ) {
       void refreshChanges();
       void refreshTree();
+      void refreshGit();
     }
-  }, [state.activity, refreshChanges, refreshTree]);
+  }, [state.activity, refreshChanges, refreshTree, refreshGit]);
 
-  const openFile = useCallback(
-    async (node: TreeNode) => {
+  const openPath = useCallback(
+    async (path: string, line?: number) => {
       try {
-        const payload = await agent.api.get<FileView>("/api/file", { path: node.path });
+        const payload = await agent.api.get<FileView>("/api/file", { path });
         setFile(payload);
+        setHighlight(line);
         setBottom("code");
       } catch (error) {
         setFile(null);
@@ -167,38 +218,111 @@ function Workspace({ handshake }: { handshake: Handshake }) {
     [agent.api]
   );
 
-  const chooseProject = useCallback(async () => {
-    const chosen = await window.glaze.openProject();
-    if (!chosen) return;
-    await agent.openProject(chosen);
-    setFile(null);
-    setDiff([]);
-  }, [agent]);
+  const openProject = useCallback(
+    async (path: string) => {
+      await agent.api.post("/api/project", { path });
+      setFile(null);
+      setDiff([]);
+      setWorking([]);
+      setChangedFile(null);
+      setBottom("code");
+    },
+    [agent.api]
+  );
 
-  // ⌘O / Ctrl-O opens a project; Esc stops the agent. Two shortcuts, both for
-  // things you reach for mid-thought.
+  const browseForProject = useCallback(async () => {
+    const chosen = await window.glaze.openProject();
+    if (chosen) await openProject(chosen);
+  }, [openProject]);
+
+  const showWorking = useCallback(
+    async (path?: string) => {
+      setChangedFile(path ?? null);
+      await refreshWorking(path);
+      setBottom("working");
+    },
+    [refreshWorking]
+  );
+
+  const commands: Command[] = useMemo(
+    () => [
+      { id: "projects", group: "project", title: "Open project…", hint: "⌘P", run: () => setOverlay({ kind: "projects" }) },
+      { id: "folder", group: "project", title: "Open folder…", hint: "⌘O", run: () => void browseForProject() },
+      { id: "model", group: "settings", title: "Change model", hint: "⌘M", run: () => setOverlay({ kind: "settings", tab: "model" }) },
+      { id: "providers", group: "settings", title: "Configure providers", run: () => setOverlay({ kind: "settings", tab: "providers" }) },
+      { id: "settings", group: "settings", title: "Settings", hint: "⌘,", run: () => setOverlay({ kind: "settings" }) },
+      { id: "agent-settings", group: "settings", title: "Agent behaviour", run: () => setOverlay({ kind: "settings", tab: "agent" }) },
+      { id: "safety", group: "settings", title: "Permissions and safety", run: () => setOverlay({ kind: "settings", tab: "safety" }) },
+      { id: "changes", group: "review", title: "Show working tree", run: () => void showWorking() },
+      { id: "lastdiff", group: "review", title: "Show the last change set", run: () => void refreshChanges() },
+      { id: "session", group: "session", title: "New session", run: () => void newSession() },
+      { id: "stop", group: "session", title: "Stop the agent", hint: "Esc", run: () => agent.cancel() },
+    ],
+    // `newSession` is stable enough for a menu built on demand.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [browseForProject, showWorking, refreshChanges, agent]
+  );
+
+  async function newSession() {
+    await agent.api.post("/api/session", {});
+    agent.reset();
+    setSessions(await loadSessions());
+  }
+
+  // Shortcuts, all for things you reach for mid-thought.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
+      const meta = event.metaKey || event.ctrlKey;
+      if (meta && event.key.toLowerCase() === "o") {
         event.preventDefault();
-        void chooseProject();
+        void browseForProject();
+      } else if (meta && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        setOverlay({ kind: "projects" });
+      } else if (meta && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setOverlay({ kind: "palette" });
+      } else if (meta && event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        setOverlay({ kind: "settings", tab: "model" });
+      } else if (meta && event.key === ",") {
+        event.preventDefault();
+        setOverlay({ kind: "settings" });
+      } else if (event.key === "Escape") {
+        if (overlay) setOverlay(null);
+        else if (state.busy) agent.cancel();
       }
-      if (event.key === "Escape" && state.busy) agent.cancel();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [chooseProject, agent, state.busy]);
+  }, [browseForProject, agent, state.busy, overlay]);
 
   const selected: Activity | null =
     state.activity.find((entry) => entry.id === state.selectedActivity) ?? null;
   const approval = state.approvals[0] ?? null;
+
+  const bottomTitle =
+    bottom === "code"
+      ? file
+        ? file.name
+        : "Code"
+      : bottom === "diff"
+        ? diffLabel || "Change set"
+        : changedFile
+          ? `Working tree · ${changedFile}`
+          : "Working tree";
 
   return (
     <div className="app">
       <TitleBar
         assistant={state.assistant}
         project={state.project.name}
-        onOpenProject={chooseProject}
+        model={state.model}
+        provider={state.provider}
+        onOpenProject={browseForProject}
+        onProjects={() => setOverlay({ kind: "projects" })}
+        onModel={() => setOverlay({ kind: "settings", tab: "model" })}
+        onSettings={() => setOverlay({ kind: "settings" })}
       />
 
       {state.protocolMismatch && (
@@ -221,13 +345,24 @@ function Workspace({ handshake }: { handshake: Handshake }) {
                 })) as never
               );
             }}
-            onNew={async () => {
-              await agent.api.post("/api/session", {});
-              agent.reset();
-              setSessions(await loadSessions());
+            onNew={() => void newSession()}
+          />
+          <Changes
+            git={git}
+            selected={changedFile}
+            onSelect={(path) => void showWorking(path)}
+            onRefresh={() => {
+              void refreshGit();
+              void refreshWorking(changedFile ?? undefined);
             }}
           />
-          <FileTree entries={tree} selected={file?.path ?? null} onOpen={openFile} onExpand={expand} />
+          <FileTree
+            entries={tree}
+            selected={file?.path ?? null}
+            onOpen={(node) => void openPath(node.path)}
+            onExpand={expand}
+            onRefresh={() => void refreshTree()}
+          />
         </aside>
 
         <main className="centre">
@@ -237,7 +372,7 @@ function Workspace({ handshake }: { handshake: Handshake }) {
           </Panel>
 
           <Panel
-            title={bottom === "code" ? (file ? file.name : "Code") : "Changes"}
+            title={bottomTitle}
             className="code-panel"
             actions={
               <div className="tabs">
@@ -254,12 +389,28 @@ function Workspace({ handshake }: { handshake: Handshake }) {
                     void refreshChanges();
                   }}
                 >
-                  Diff{diff.length ? ` (${diff.length})` : ""}
+                  Change set{diff.length ? ` (${diff.length})` : ""}
+                </button>
+                <button
+                  className={bottom === "working" ? "tab active" : "tab"}
+                  onClick={() => void showWorking()}
+                >
+                  Working tree{git?.files.length ? ` (${git.files.length})` : ""}
                 </button>
               </div>
             }
           >
-            {bottom === "code" ? <CodeView file={file} /> : <DiffView files={diff} />}
+            {bottom === "code" && <CodeView file={file} highlight={highlight} />}
+            {bottom === "diff" && (
+              <DiffView files={diff} title={diffLabel} onOpen={(path) => void openPath(path)} />
+            )}
+            {bottom === "working" && (
+              <DiffView
+                files={working}
+                title={git?.branch}
+                onOpen={(path) => void openPath(path)}
+              />
+            )}
           </Panel>
         </main>
 
@@ -287,8 +438,10 @@ function Workspace({ handshake }: { handshake: Handshake }) {
         model={state.model}
         skills={state.skills}
         tools={state.tools}
+        git={git}
         error={state.error}
         onDismissError={agent.clearError}
+        onOpenChanges={() => void showWorking()}
       />
 
       {approval && (
@@ -297,6 +450,32 @@ function Workspace({ handshake }: { handshake: Handshake }) {
           onAnswer={(approved, remember) =>
             agent.answer(approval.request, approved, remember, approval.tool)
           }
+        />
+      )}
+
+      {overlay?.kind === "settings" && (
+        <SettingsDialog
+          api={agent.api}
+          initialTab={overlay.tab}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.kind === "projects" && (
+        <ProjectDialog
+          api={agent.api}
+          onOpen={(path) => void openProject(path)}
+          onBrowse={browseForProject}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+
+      {overlay?.kind === "palette" && (
+        <Palette
+          api={agent.api}
+          commands={commands}
+          onOpenFile={(path, line) => void openPath(path, line)}
+          onClose={() => setOverlay(null)}
         />
       )}
     </div>

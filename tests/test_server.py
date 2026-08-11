@@ -16,50 +16,94 @@ import json
 import os
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from glaze.config.schema import AppConfig
 from glaze.core.events import EventBus
 from glaze.core.types import RiskLevel
+from glaze.runtime.app import GlazeApp
 from glaze.safety.approvals import ApprovalRequest
-from glaze.server import protocol
-from glaze.server.app import DesktopServer, _read_text, _walk_tree
+from glaze.server import protocol, vcs
+from glaze.server.app import DesktopServer, _read_text, _search, _walk_tree
 from glaze.server.bridge import Bridge, BridgeError, Session, Turn
+from glaze.server.projects import MAX_RECENT, ProjectError, ProjectStore, describe
+from glaze.server.settings import REDACTED, SettingsError, SettingsService
 from glaze.server.transport import Response, Server, TransportError, accept_key, new_token
+from glaze.tools.executor import ExecutionOptions
 
 
 # --------------------------------------------------------------------------- #
 # A stand-in for GlazeApp: the bridge only needs this much of it.
+#
+# The *configuration* is the real one, not a stub. Settings are validated
+# against the same Pydantic models the config file uses, so a fake config would
+# only prove that a fake accepts anything.
 # --------------------------------------------------------------------------- #
-class FakeConfig:
-    def __init__(self, workspace: Path):
-        self.paths = type("P", (), {"workspace": workspace})()
-        self.general = type("G", (), {"assistant_name": "Glaze"})()
-        self.llm = type("L", (), {"default": "test-model"})()
-        self.voice = type("V", (), {"enabled": False})()
-        self.agent = type(
-            "A", (), {"rollback": True, "planner": type("PL", (), {"mode": "auto"})()}
-        )()
-        self.safety = type("S", (), {"granted_permissions": lambda self=None: set()})()
+def build_config(workspace: Path) -> AppConfig:
+    return AppConfig.model_validate(
+        {
+            "paths": {"workspace": str(workspace), "data_dir": str(workspace / ".glaze")},
+            "llm": {
+                "default": "primary",
+                "providers": {
+                    "primary": {"type": "openai", "model": "gpt-4o-mini", "api_key": "sk-secret1234"},
+                    "local": {"type": "ollama", "model": "llama3.1"},
+                },
+            },
+        }
+    )
 
 
 class FakeApp:
     def __init__(self, workspace: Path, *, chunks: list[str] | None = None):
-        self.config = FakeConfig(workspace)
+        self.config = build_config(workspace)
         self.events = EventBus()
         self.skills = type("S", (), {"loaded": {"a": 1, "b": 2}, "failures": []})()
         self.registry = _FakeRegistry()
-        self.executor = type("E", (), {"approvals": None})()
+        self.llm = _FakeRouter()
+        self.policy = None
+        self.executor = SimpleNamespace(
+            approvals=None, options=ExecutionOptions(), policy=None
+        )
+        self.router = SimpleNamespace(limit=48)
         self.agent = _FakeAgent()
         self._chunks = chunks if chunks is not None else ["Hello", " there"]
         self.prompts: list[str] = []
+
+    def rebuild_policy(self):
+        self.policy = GlazeApp._build_policy(self.config)
+        self.executor.policy = self.policy
+        return self.policy
 
     async def stream(self, text: str):
         self.prompts.append(text)
         for chunk in self._chunks:
             await asyncio.sleep(0)
             yield chunk
+
+
+class _FakeRouter:
+    """Enough of LLMRouter to observe reloads and answer a probe."""
+
+    def __init__(self):
+        self.reloaded: list[str | None] = []
+        self.reply = "ok"
+        self.error: Exception | None = None
+
+    async def reload(self, name: str | None = None) -> None:
+        self.reloaded.append(name)
+
+    async def complete(self, _messages, **_kwargs):
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(
+            text=self.reply,
+            model="gpt-4o-mini",
+            usage=SimpleNamespace(total_tokens=7),
+        )
 
 
 class _FakeRegistry:
@@ -89,6 +133,25 @@ class _FakeAgent:
     def cancel(self, _reason=""):
         self.cancelled = True
         return True
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """Keep every test out of the real config and data directories.
+
+    Saving settings writes to the config file the config came from, or to the
+    standard location when there is none — which is correct behaviour and a
+    catastrophe in a test suite. Redirecting HOME is the structural guarantee
+    that no test can reach a developer's own configuration, rather than a rule
+    each test has to remember.
+    """
+    # Its own directory, not a child of ``tmp_path``: the workspace fixture
+    # lives there and a stray "home" folder would show up in every tree walk.
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    return home
 
 
 @pytest.fixture
@@ -575,3 +638,450 @@ class TestProtocol:
     def test_an_error_carries_its_detail(self):
         payload = protocol.error("failed", detail="because").to_dict()
         assert payload["message"] == "failed" and payload["detail"] == "because"
+
+
+# --------------------------------------------------------------------------- #
+# Settings: the model, the providers, and the config sections
+# --------------------------------------------------------------------------- #
+class TestSettings:
+    @pytest.fixture
+    def service(self, tmp_path):
+        return SettingsService(FakeApp(tmp_path))
+
+    def test_sections_carry_their_schema(self, service):
+        sections = {section["name"]: section for section in service.sections()}
+        agent = sections["agent"]
+        assert agent["schema"]["properties"]["max_iterations"]["type"] == "integer"
+        assert agent["values"]["max_iterations"] == 16
+
+    def test_secrets_never_leave_the_process(self, service):
+        payload = service.providers()
+        primary = next(row for row in payload["providers"] if row["name"] == "primary")
+        assert primary["has_key"] is True
+        assert primary["key_hint"] == "…1234"
+        assert "sk-secret1234" not in json.dumps(payload)
+
+    def test_provider_types_declare_what_they_need(self, service):
+        types = {entry["type"]: entry for entry in service.provider_types()}
+        assert types["openai"]["requires_key"] is True
+        assert types["ollama"]["requires_key"] is False
+        assert types["ollama"]["local"] is True
+        assert "scripted" not in types  # a test double is not something to configure
+
+    async def test_selecting_a_provider_rebuilds_it(self, service):
+        await service.select_provider("local")
+        assert service.config.llm.default == "local"
+        # Without this the router would answer from a provider built when the
+        # old settings were live.
+        assert "local" in service.app.llm.reloaded
+
+    async def test_selecting_something_unconfigured_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            await service.select_provider("nope")
+
+    async def test_changing_the_model(self, service):
+        await service.set_model("primary", "gpt-4o")
+        assert service.config.llm.providers["primary"].model == "gpt-4o"
+
+    async def test_an_empty_model_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            await service.set_model("primary", "   ")
+
+    async def test_adding_a_provider(self, service):
+        await service.upsert_provider(
+            "work", {"type": "anthropic", "model": "claude-sonnet-4-5", "api_key": "k-abcdefgh"}
+        )
+        spec = service.config.llm.providers["work"]
+        assert spec.type == "anthropic" and spec.api_key == "k-abcdefgh"
+
+    async def test_editing_without_a_key_keeps_the_stored_one(self, service):
+        await service.upsert_provider("primary", {"model": "gpt-4o", "api_key": None})
+        assert service.config.llm.providers["primary"].api_key == "sk-secret1234"
+        assert service.config.llm.providers["primary"].model == "gpt-4o"
+
+    async def test_an_unknown_provider_type_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            await service.upsert_provider("x", {"type": "telepathy", "model": "m"})
+
+    async def test_a_hostile_provider_name_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            await service.upsert_provider("../../etc/passwd", {"model": "m"})
+
+    async def test_removing_a_provider_cleans_up_after_it(self, service):
+        await service.set_roles({"planner": "local"})
+        await service.set_fallbacks(["local"])
+        await service.remove_provider("local")
+        assert "local" not in service.config.llm.providers
+        assert service.config.llm.fallbacks == []
+        assert "planner" not in service.config.llm.roles
+
+    async def test_the_last_provider_cannot_be_removed(self, service):
+        await service.remove_provider("local")
+        with pytest.raises(SettingsError):
+            await service.remove_provider("primary")
+
+    async def test_removing_the_default_selects_another(self, service):
+        await service.remove_provider("primary")
+        assert service.config.llm.default == "local"
+
+    async def test_clearing_a_role_falls_back_to_the_default(self, service):
+        await service.set_roles({"planner": "local"})
+        await service.set_roles({"planner": ""})
+        assert "planner" not in service.config.llm.roles
+        assert service.config.llm.for_role("planner") == "primary"
+
+    async def test_an_unknown_role_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            await service.set_roles({"astrology": "local"})
+
+    def test_patching_a_section_applies_immediately(self, service):
+        result = service.patch("agent", {"tool_timeout": 30.0, "max_parallel_tools": 2})
+        assert result["applied"] is True
+        assert service.app.executor.options.default_timeout == 30.0
+        assert service.app.executor.options.max_parallel == 2
+
+    def test_patching_safety_rebuilds_the_policy(self, service):
+        service.patch("safety", {"permissions": ["filesystem.read", "shell.exec"]})
+        granted = {p.value for p in service.app.executor.policy.granted}
+        assert "shell.exec" in granted
+
+    def test_an_invalid_value_is_refused_before_anything_changes(self, service):
+        before = service.config.agent.max_iterations
+        with pytest.raises(SettingsError) as caught:
+            service.patch("agent", {"max_iterations": 9999})
+        assert "max_iterations" in str(caught.value)
+        assert service.config.agent.max_iterations == before
+
+    def test_an_unknown_section_is_refused(self, service):
+        with pytest.raises(SettingsError):
+            service.patch("nonsense", {})
+
+    def test_a_placeholder_never_overwrites_a_stored_secret(self, service):
+        service.patch("voice", {"stt": {"api_key": REDACTED}, "enabled": True})
+        assert service.config.voice.stt.api_key is None
+        assert service.config.voice.enabled is True
+
+    def test_voice_changes_say_they_need_a_restart(self, service):
+        assert service.patch("voice", {"enabled": True})["restart_required"] is True
+
+    def test_saving_writes_real_secrets_with_tight_permissions(self, service, tmp_path):
+        target = tmp_path / "conf" / "glaze.yaml"
+        written = service.save(path=target)
+        text = written.read_text()
+        assert "sk-secret1234" in text  # the user's own file, not a display
+        assert oct(written.stat().st_mode)[-3:] == "600"
+
+    def test_a_saved_config_loads_back(self, service, tmp_path):
+        service.patch("agent", {"max_iterations": 9})
+        written = service.save(path=tmp_path / "roundtrip.yaml")
+        reloaded = AppConfig.model_validate(
+            __import__("yaml").safe_load(written.read_text())
+        )
+        assert reloaded.agent.max_iterations == 9
+        assert reloaded.llm.providers["primary"].api_key == "sk-secret1234"
+
+    async def test_a_probe_reports_success(self, service):
+        result = await service.probe("primary")
+        assert result["ok"] is True and result["reply"] == "ok"
+
+    async def test_a_probe_reports_the_failure_rather_than_raising(self, service):
+        service.app.llm.error = RuntimeError("401 unauthorised")
+        result = await service.probe("primary")
+        assert result["ok"] is False and "401" in result["error"]
+
+
+class TestSettingsRoutes:
+    async def test_reading_the_config(self, server):
+        _status, body = await request(server, "GET", "/api/config")
+        names = {section["name"] for section in body["sections"]}
+        assert {"agent", "safety", "general"} <= names
+
+    async def test_changing_the_model_over_http(self, server):
+        _status, body = await request(
+            server,
+            "POST",
+            "/api/providers",
+            body={"action": "model", "name": "primary", "model": "gpt-4o"},
+        )
+        active = next(row for row in body["providers"] if row["name"] == "primary")
+        assert active["model"] == "gpt-4o"
+
+    async def test_a_bad_provider_change_is_a_400(self, server):
+        status, body = await request(
+            server, "POST", "/api/providers", body={"action": "select", "name": "imaginary"}
+        )
+        assert status == 400 and "imaginary" in body["error"]
+
+    async def test_an_unknown_action_is_a_400(self, server):
+        status, _body = await request(
+            server, "POST", "/api/providers", body={"action": "detonate"}
+        )
+        assert status == 400
+
+    async def test_a_rejected_section_is_a_400(self, server):
+        status, body = await request(
+            server,
+            "POST",
+            "/api/config",
+            body={"section": "agent", "values": {"max_iterations": -1}},
+        )
+        assert status == 400 and "max_iterations" in body["error"]
+
+    async def test_a_settings_change_is_announced(self, server):
+        client = await SocketClient.connect(server)
+        await client.receive()  # hello
+        await request(
+            server,
+            "POST",
+            "/api/providers",
+            body={"action": "select", "name": "local", "persist": False},
+        )
+        message = await client.until("settings")
+        assert message["summary"]["provider"] == "local"
+        await client.close()
+
+
+# --------------------------------------------------------------------------- #
+# Projects
+# --------------------------------------------------------------------------- #
+class TestProjects:
+    @pytest.fixture
+    def store(self, tmp_path):
+        return ProjectStore(tmp_path / "state" / "projects.json")
+
+    def test_remembering_orders_by_recency(self, store, tmp_path):
+        for name in ("one", "two", "three"):
+            (tmp_path / name).mkdir()
+            store.remember(tmp_path / name)
+        assert [entry["name"] for entry in store.all()] == ["three", "two", "one"]
+
+    def test_pinned_projects_stay_on_top(self, store, tmp_path):
+        for name in ("one", "two"):
+            (tmp_path / name).mkdir()
+            store.remember(tmp_path / name)
+        store.pin(tmp_path / "one")
+        assert store.all()[0]["name"] == "one"
+
+    def test_reopening_moves_it_up_without_duplicating(self, store, tmp_path):
+        for name in ("one", "two"):
+            (tmp_path / name).mkdir()
+            store.remember(tmp_path / name)
+        store.remember(tmp_path / "one")
+        listing = store.all()
+        assert len(listing) == 2 and listing[0]["name"] == "one" and listing[0]["opens"] == 2
+
+    def test_the_registry_survives_a_restart(self, store, tmp_path):
+        (tmp_path / "kept").mkdir()
+        store.remember(tmp_path / "kept")
+        assert ProjectStore(store.path).all()[0]["name"] == "kept"
+
+    def test_a_corrupt_registry_costs_the_list_and_nothing_else(self, tmp_path):
+        path = tmp_path / "projects.json"
+        path.write_text("{not json")
+        assert ProjectStore(path).all() == []
+
+    def test_unpinned_projects_are_pruned(self, store, tmp_path):
+        for index in range(MAX_RECENT + 5):
+            folder = tmp_path / f"p{index}"
+            folder.mkdir()
+            store.remember(folder)
+        assert len(store.all()) == MAX_RECENT
+
+    def test_creating_a_project(self, store, tmp_path):
+        project = store.create(tmp_path, "demo app", template="python", git=False)
+        root = Path(project.path)
+        assert (root / "README.md").read_text() == "# demo app\n"
+        assert (root / ".gitignore").exists()
+        # The folder name is kept; the identifier is derived from it.
+        assert (root / "src" / "demo_app" / "__init__.py").exists()
+        assert 'name = "demo_app"' in (root / "pyproject.toml").read_text()
+
+    def test_creating_into_a_non_empty_folder_is_refused(self, store, tmp_path):
+        (tmp_path / "taken").mkdir()
+        (tmp_path / "taken" / "work.txt").write_text("mine")
+        with pytest.raises(ProjectError):
+            store.create(tmp_path, "taken")
+
+    def test_a_traversing_name_is_refused(self, store, tmp_path):
+        with pytest.raises(ProjectError):
+            store.create(tmp_path, "../escape")
+
+    def test_an_unknown_template_is_refused(self, store, tmp_path):
+        with pytest.raises(ProjectError):
+            store.create(tmp_path, "demo", template="cobol")
+
+    def test_describe_identifies_the_project(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[project]\n")
+        (tmp_path / "package.json").write_text("{}")
+        described = describe(tmp_path)
+        assert set(described["kinds"]) == {"python", "node"}
+
+    async def test_the_projects_route_lists_and_creates(self, server, workspace):
+        _status, body = await request(server, "GET", "/api/projects")
+        assert body["current"] == str(workspace)
+
+        _status, created = await request(
+            server,
+            "POST",
+            "/api/projects",
+            body={"action": "create", "parent": str(workspace), "name": "fresh", "git": False},
+        )
+        assert created["project"]["name"] == "fresh"
+        assert (workspace / "fresh" / "README.md").exists()
+
+    async def test_creating_over_something_is_a_400(self, server, workspace):
+        status, _body = await request(
+            server,
+            "POST",
+            "/api/projects",
+            body={"action": "create", "parent": str(workspace), "name": "src"},
+        )
+        assert status == 400
+
+
+# --------------------------------------------------------------------------- #
+# Version control
+# --------------------------------------------------------------------------- #
+def git_available() -> bool:
+    from shutil import which
+
+    return which("git") is not None
+
+
+@pytest.mark.skipif(not git_available(), reason="git is not installed")
+class TestVcs:
+    @pytest.fixture
+    async def repo(self, tmp_path):
+        await vcs.run(tmp_path, "init", "-q")
+        await vcs.run(tmp_path, "config", "user.email", "test@example.com")
+        await vcs.run(tmp_path, "config", "user.name", "Test")
+        (tmp_path / "tracked.txt").write_text("one\ntwo\nthree\n")
+        await vcs.run(tmp_path, "add", "-A")
+        await vcs.run(tmp_path, "commit", "-qm", "first")
+        return tmp_path
+
+    async def test_a_plain_folder_is_not_a_repository(self, tmp_path):
+        payload = await vcs.status(tmp_path)
+        assert payload["repository"] is False and payload["files"] == []
+
+    async def test_a_clean_repository_reports_its_branch(self, repo):
+        payload = await vcs.status(repo)
+        assert payload["repository"] is True
+        assert payload["clean"] is True
+        assert payload["branch"]
+        assert payload["last_commit"].endswith("first")
+
+    async def test_modifications_are_listed(self, repo):
+        (repo / "tracked.txt").write_text("one\ntwo\nthree!\n")
+        payload = await vcs.status(repo)
+        assert payload["files"][0]["status"] == "modified"
+        assert payload["clean"] is False
+
+    async def test_untracked_files_are_listed(self, repo):
+        (repo / "new.txt").write_text("hello\n")
+        payload = await vcs.status(repo)
+        assert any(entry["status"] == "untracked" for entry in payload["files"])
+
+    async def test_a_diff_counts_both_sides(self, repo):
+        (repo / "tracked.txt").write_text("one\ntwo\nfour\nfive\n")
+        payload = await vcs.diff(repo)
+        assert payload["added"] == 2 and payload["removed"] == 1
+        assert payload["files"][0]["name"] == "tracked.txt"
+
+    async def test_an_untracked_file_still_renders_as_a_patch(self, repo):
+        (repo / "brand new.txt").write_text("a\nb\n")
+        payload = await vcs.diff(repo)
+        entry = next(item for item in payload["files"] if item["name"] == "brand new.txt")
+        assert entry["created"] is True and entry["added"] == 2
+        assert entry["diff"].startswith("@@ -0,0 +1,2 @@")
+
+    async def test_staged_and_unstaged_are_separable(self, repo):
+        (repo / "tracked.txt").write_text("one\ntwo\nchanged\n")
+        await vcs.run(repo, "add", "tracked.txt")
+        staged = await vcs.diff(repo, staged=True)
+        assert staged["files"] and staged["files"][0]["added"] == 1
+        unstaged = await vcs.diff(repo, staged=False)
+        assert unstaged["files"] == []
+
+    async def test_the_log_is_readable(self, repo):
+        entries = await vcs.log(repo, 5)
+        assert entries[0]["subject"] == "first" and entries[0]["author"] == "Test"
+
+
+# --------------------------------------------------------------------------- #
+# Search
+# --------------------------------------------------------------------------- #
+class TestSearch:
+    def test_files_are_found_by_name(self, workspace):
+        files, _matches = _search(workspace, "main", "files")
+        assert [entry["name"] for entry in files] == ["main.py"]
+
+    def test_content_is_found_with_its_line_number(self, workspace):
+        _files, matches = _search(workspace, "print", "content")
+        assert matches[0]["line"] == 1 and "print" in matches[0]["text"]
+
+    def test_hidden_and_ignored_directories_are_skipped(self, workspace):
+        (workspace / "node_modules" / "pkg.js").write_text("needle\n")
+        (workspace / ".git" / "hidden.txt").write_text("needle\n")
+        _files, matches = _search(workspace, "needle", "content")
+        assert matches == []
+
+    async def test_the_search_route_needs_two_characters(self, server):
+        _status, body = await request(server, "GET", "/api/search?q=a")
+        assert body["files"] == [] and body["matches"] == []
+
+
+class TestPersistence:
+    """Where a settings change ends up on disk."""
+
+    async def test_a_provider_change_persists_by_default(self, server, isolated_home):
+        _status, body = await request(
+            server,
+            "POST",
+            "/api/providers",
+            body={"action": "model", "name": "primary", "model": "gpt-4o"},
+        )
+        saved = Path(body["saved"])
+        assert saved == isolated_home / ".config" / "glaze" / "config.yaml"
+        assert "gpt-4o" in saved.read_text()
+
+    async def test_persistence_can_be_declined(self, server, isolated_home):
+        _status, body = await request(
+            server,
+            "POST",
+            "/api/providers",
+            body={"action": "select", "name": "local", "persist": False},
+        )
+        assert "saved" not in body
+        assert not (isolated_home / ".config" / "glaze" / "config.yaml").exists()
+
+
+class TestWriteSandbox:
+    """Creating a project may leave the open project, but not the sandbox."""
+
+    async def test_creating_outside_the_allowed_paths_is_refused(self, server, tmp_path):
+        server.app.config.safety.allowed_paths = [tmp_path / "permitted"]
+        server.app.rebuild_policy()
+        status, body = await request(
+            server,
+            "POST",
+            "/api/projects",
+            body={"action": "create", "parent": "/etc", "name": "evil"},
+        )
+        assert status == 403
+        assert "allowed_paths" in body["error"]
+        assert not Path("/etc/evil").exists()
+
+    async def test_creating_inside_the_allowed_paths_is_permitted(self, server, tmp_path):
+        permitted = tmp_path / "permitted"
+        permitted.mkdir()
+        server.app.config.safety.allowed_paths = [permitted]
+        server.app.rebuild_policy()
+        status, _body = await request(
+            server,
+            "POST",
+            "/api/projects",
+            body={"action": "create", "parent": str(permitted), "name": "fine", "git": False},
+        )
+        assert status == 200
+        assert (permitted / "fine" / "README.md").exists()

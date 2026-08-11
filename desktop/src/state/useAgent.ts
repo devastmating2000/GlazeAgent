@@ -68,6 +68,7 @@ type State = {
   protocolMismatch: boolean;
   assistant: string;
   model: string;
+  provider: string;
   project: { path: string; name: string };
   skills: number;
   tools: number;
@@ -78,6 +79,8 @@ type State = {
   approvals: Approval[];
   selectedActivity: string | null;
   error: string | null;
+  /** Bumped on every settings change, so open panels know to re-read. */
+  settingsRevision: number;
 };
 
 const initial: State = {
@@ -85,6 +88,7 @@ const initial: State = {
   protocolMismatch: false,
   assistant: "Glaze",
   model: "",
+  provider: "",
   project: { path: "", name: "" },
   skills: 0,
   tools: 0,
@@ -95,6 +99,7 @@ const initial: State = {
   approvals: [],
   selectedActivity: null,
   error: null,
+  settingsRevision: 0,
 };
 
 type Action =
@@ -159,6 +164,7 @@ function applyServer(state: State, message: ServerEvent & { id: string; at: stri
         protocolMismatch: message.protocol !== PROTOCOL_VERSION,
         assistant: message.assistant,
         model: message.model,
+        provider: message.provider ?? "",
         skills: message.skills,
         tools: message.tools,
         capabilities: message.capabilities,
@@ -170,6 +176,19 @@ function applyServer(state: State, message: ServerEvent & { id: string; at: stri
 
     case "project":
       return { ...state, project: { path: message.path, name: message.name } };
+
+    case "settings": {
+      // Broadcast after any settings write, including one made from another
+      // window or by the agent itself. Reading the model from the message
+      // rather than re-fetching is what keeps the status bar instant.
+      const summary = message.summary ?? {};
+      return {
+        ...state,
+        model: typeof summary.model === "string" ? summary.model : state.model,
+        provider: typeof summary.provider === "string" ? summary.provider : state.provider,
+        settingsRevision: state.settingsRevision + 1,
+      };
+    }
 
     case "run.started":
       return {

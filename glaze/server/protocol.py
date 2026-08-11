@@ -34,7 +34,10 @@ from glaze.core.types import JSONObject, new_id, utc_now
 #: Bumped when a message shape changes incompatibly. The desktop shell checks
 #: this on connect and refuses to run against a version it does not know, which
 #: is better than silently mis-rendering a half-understood stream.
-PROTOCOL_VERSION = 1
+#:
+#: 2 — the handshake carries the provider behind the model, and settings changes
+#: are announced rather than polled.
+PROTOCOL_VERSION = 2
 
 
 class ClientMessage(str, Enum):
@@ -63,6 +66,8 @@ class ServerMessage(str, Enum):
     APPROVAL_REQUEST = "approval.request"
     #: The project root changed.
     PROJECT = "project"
+    #: Configuration changed — the model, a provider, or a section of settings.
+    SETTINGS = "settings"
     #: Something went wrong that is not a tool failure.
     ERROR = "error"
     PONG = "pong"
@@ -114,6 +119,7 @@ def hello(
     model: str,
     skills: int,
     tools: int,
+    provider: str = "",
     capabilities: dict[str, bool] | None = None,
 ) -> Envelope:
     """The first message on every connection: what this agent is and can do.
@@ -130,10 +136,25 @@ def hello(
             "project": project,
             "assistant": assistant,
             "model": model,
+            "provider": provider,
             "skills": skills,
             "tools": tools,
             "capabilities": capabilities or {},
         },
+    )
+
+
+def settings_changed(scope: str, summary: JSONObject) -> Envelope:
+    """Configuration moved under the UI's feet.
+
+    Settings are edited over HTTP — a request that can fail and needs a reply is
+    a request, not a stream — but the *result* is broadcast, because a second
+    window, a `glaze` command in a terminal, or the agent editing its own config
+    all change what the status bar should say. Announcing it is what keeps every
+    open view honest without any of them polling.
+    """
+    return Envelope(
+        type=ServerMessage.SETTINGS.value, payload={"scope": scope, "summary": summary}
     )
 
 
@@ -213,5 +234,6 @@ __all__ = [
     "project_changed",
     "run_finished",
     "run_started",
+    "settings_changed",
     "token",
 ]

@@ -223,6 +223,9 @@ knows.
 | Semantic code understanding | `glaze/lsp/`, `lsp` skill | Everything before this was regex plus `ast` for Python. A language server gives exact definitions, references, types and renames in every language that has one. |
 | Debugging | `glaze/debugger/`, `debug` skill | `advisor.crash` reads debugger output; this issues the commands. Breakpoints, stepping, real locals, expressions evaluated in the frame that failed. |
 | Desktop interface | `glaze/server/`, `desktop/` | The CLI was the only way in. An Agent API over WebSocket and HTTP lets a desktop shell — or anything else — drive the same runtime without a second copy of the agent. |
+| Runtime reconfiguration | `glaze/server/settings.py` | Configuration was read once at startup, so changing the model meant restarting. Providers are now rebuilt on the next request, safety policy is re-derived, and every editable section is validated against the same schema the file uses. |
+| Project management | `glaze/server/projects.py` | The agent worked wherever it was launched. Projects are now remembered, pinned, and creatable — a folder, a repository and a `.gitignore`, and nothing you have to delete afterwards. |
+| Working-tree review | `glaze/server/vcs.py` | Change sets show what one edit did; this shows what the project currently is, whoever changed it. Read-only by construction, so the interface can refresh it without asking permission. |
 | Initiative | `glaze/runtime/triggers.py`, `suggestions` skill | Everything else is reactive. Triggers propose — never act — subject to quiet hours, cooldowns, rate limits, and dismissals that stick. |
 
 The design constraint on the last one is worth stating: the hard part of

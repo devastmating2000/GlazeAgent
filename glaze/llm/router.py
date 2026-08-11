@@ -102,6 +102,25 @@ class LLMRouter:
             )
         return self._providers[key]
 
+    async def reload(self, name: str | None = None) -> None:
+        """Rebuild providers from configuration on their next use.
+
+        Configuration is mutable while Glaze runs — the desktop app can switch
+        model, re-key a provider or point it at another endpoint mid-session —
+        and a provider instance built from the old settings would keep using
+        them for the life of the process. Dropping the cached instance is what
+        makes a settings change take effect on the very next request.
+
+        Sockets are closed here rather than left to the garbage collector,
+        because re-keying a provider ten times should not leak ten pools.
+        """
+        targets = [name] if name else list(self._providers)
+        for key in targets:
+            backend = self._providers.pop(key, None)
+            if backend is not None:
+                with contextlib.suppress(Exception):
+                    await backend.aclose()
+
     def chain(self, name: str | None = None, *, role: str | None = None) -> list[str]:
         """Primary provider followed by its fallbacks, de-duplicated."""
         primary = name or (self.config.for_role(role) if role else self.config.default)

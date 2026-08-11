@@ -183,6 +183,19 @@ class GlazeApp:
             data_dir=self.config.paths.data_dir / "skills" / name,
         )
 
+    def rebuild_policy(self) -> SafetyPolicy:
+        """Re-derive the safety policy from the current configuration.
+
+        The policy resolves permissions, risk thresholds and path sandboxes when
+        it is constructed, so a permission granted at runtime — from the desktop
+        settings window, say — only counts once the policy is rebuilt. The
+        executor is handed the new one directly, which is what makes the very
+        next tool call judged by the new rules.
+        """
+        self.policy = self._build_policy(self.config)
+        self.executor.policy = self.policy
+        return self.policy
+
     @staticmethod
     def _build_policy(config: AppConfig) -> SafetyPolicy:
         safety = config.safety

@@ -186,6 +186,13 @@ clients of the same agent. The desktop app talks to it over a documented
 JSON protocol (`glaze serve`), so the interface holds no agent logic and the
 agent holds no rendering logic — a capability added to one appears in both.
 
+The window is a development tool rather than a chat box: a project launcher
+with recents and new projects, a file tree, a command palette, diffs of what
+the agent changed alongside what version control sees, and settings that switch
+model, edit any provider and change agent behaviour without a restart. The
+settings forms are generated from the config schema, so a new knob in
+`glaze/config/schema.py` appears in the window with its own help text.
+
 Full details in [`docs/architecture.md`](docs/architecture.md); the desktop app
 is in [`desktop/`](desktop/README.md).
 

@@ -22,6 +22,11 @@ The UI holds no agent logic. It renders a stream of facts and sends five verbs
 back — prompt, cancel, approve, open project, ping. Anything it needs to know is
 in `glaze/server/protocol.py`, and nothing else crosses the line.
 
+Settings, projects and diffs go over HTTP rather than the socket, on purpose:
+they are requests that can fail and need an answer, which is what a request is
+for. The *result* is then broadcast as a `settings` message, so a second window
+— or a `glaze` command in a terminal — never shows a stale model.
+
 ## Running it
 
 The shell spawns `glaze serve` itself, so the agent must be importable by the
@@ -63,13 +68,13 @@ unauthenticated local port that does that is a hole.
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│ title bar · project                                    │
+│ title bar · project ▾              model ◈ · settings ⚙│
 ├────────┬───────────────────────────┬───────────────────┤
-│ rail   │ chat                      │ activity          │
-│ ·      ├───────────────────────────┼───────────────────┤
-│ tree   │ code / diff               │ detail            │
+│ session│ chat                      │ activity          │
+│ changes├───────────────────────────┼───────────────────┤
+│ tree   │ code · change set · tree  │ detail            │
 ├────────┴───────────────────────────┴───────────────────┤
-│ status                                                 │
+│ status · branch ⎇ 3 · model                            │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -78,11 +83,66 @@ unauthenticated local port that does that is a hole.
 - **Activity** lists every tool call, plan, reflection and background job as it
   happens, with the failing ones marked. Selecting one shows its arguments and
   its output in **Detail**.
-- **Code / Diff** shows a file, or the change set the agent just applied — a
-  real unified diff produced by the same code that wrote the files.
+- **Code** shows a file, with the line jumped to when you arrive from a search
+  result.
+- **Change set** is what the agent's last edit did — a real unified diff produced
+  by the same code that wrote the files, unified or side by side.
+- **Working tree** is what version control sees: every file that differs from
+  HEAD, whoever changed it. Change sets show one edit; this shows where the
+  project actually stands.
+- **Changes** in the rail lists those files; clicking one narrows the diff to it.
 - **Approvals** interrupt as a modal. Deny is focused by default, so a stray
   Enter is the safe answer, and "always allow" is offered only below high risk.
-- **⌘O / Ctrl-O** opens a project; **Esc** stops the agent.
+
+### Keys
+
+| key | what it does |
+| --- | --- |
+| `⌘K` / `Ctrl-K` | command palette — commands, filenames, and `>` to search inside files |
+| `⌘P` / `Ctrl-P` | projects: recents, pinned, and new |
+| `⌘O` / `Ctrl-O` | open a folder |
+| `⌘M` / `Ctrl-M` | change the model |
+| `⌘,` / `Ctrl-,` | settings |
+| `Esc` | close what is open, or stop the agent |
+
+## Projects
+
+`⌘P` opens the launcher: folders you have opened, most recent first, with pinned
+ones held at the top. **New project** makes a directory, a README, a
+`.gitignore` and a git repository, plus a template if you pick one — Python,
+Node or C++. It refuses to write into a folder that already has anything in it.
+
+The list lives in `<data_dir>/desktop/projects.json` and is the desktop's own
+state. Removing an entry forgets the folder; it never deletes anything.
+
+## Settings, models and providers
+
+`⌘M` is the model; `⌘,` is everything else.
+
+- **Model** lists every configured provider. Selecting one switches the agent
+  immediately — the provider is rebuilt from configuration on the next request,
+  not at the next restart. The model name is free text with the known ones
+  offered, because a provider ships a new model more often than this ships a
+  release. **Test** sends one trivial prompt and reports what came back, which
+  is the only honest way to tell a wrong key from a sleeping server.
+- **Roles** point parts of the agent at different models — a cheap one to
+  summarise, a strong one to plan. **Fallbacks** are tried in order when the
+  first one fails.
+- **Providers** is the editor: type, model, endpoint, key. Keys are written to
+  your config file and never sent back to the interface; the form shows the last
+  four characters so a wrong key is distinguishable from a missing one. Leaving
+  the field blank keeps the stored one.
+- **Everything else** — agent behaviour, safety and permissions, memory,
+  proactivity, voice, vision, logging — is a form generated from the config
+  schema. Titles, help text, bounds and defaults come from
+  `glaze/config/schema.py`, so the window cannot drift from what the file
+  accepts. Changes are validated before anything is applied, applied to the
+  running agent where that is possible, and the form says so when a restart is
+  needed instead.
+
+Saving writes the config file the settings came from, or creates the standard
+one (`~/.config/glaze/config.yaml`) when you have never had one. The footer
+shows which.
 
 ## Why Electron and not a browser tab
 
@@ -91,3 +151,34 @@ preload that exposes eleven functions. What that buys over a web page is the
 part that makes it feel like a tool — a native folder picker, a frameless
 window with its own title bar, a child process it owns and cleans up, and no
 address bar suggesting the agent is a website.
+
+## The Agent API
+
+The whole boundary, for anything that wants to drive the agent — a second
+window, a script, an editor plugin. Every route needs `Authorization: Bearer
+<token>` except `/api/health`, and the server refuses to bind off loopback.
+
+| route | what it does |
+| --- | --- |
+| `GET /api/health` | is the agent up (no token) |
+| `GET /api/state` | assistant, provider, model, project, counts |
+| `GET /api/tree` | directory listing, `?path=`, `?depth=` |
+| `GET /api/file` | one file as text, `?path=` |
+| `GET /api/search` | filenames and lines, `?q=`, `?kind=all\|files\|content` |
+| `GET /api/changes` · `GET /api/diff?id=` | change sets the edit skill applied |
+| `GET /api/git` · `GET /api/git/diff` | branch, working-tree status, diffs |
+| `GET /api/tools` · `GET /api/skills` | the catalogue |
+| `GET /api/sessions` · `GET\|POST /api/session` | conversations |
+| `GET /api/projects` · `POST /api/projects` | recents; create, pin, forget |
+| `POST /api/project` | move the agent to a folder |
+| `GET /api/config` · `POST /api/config` | sections with their schema; patch and save |
+| `GET /api/providers` · `POST /api/providers` | select, set model, save, remove, roles, fallbacks, test |
+| `GET /api/suggestions` | what the trigger engine is proposing |
+| `WS /ws` | the conversation and the event stream |
+
+Reads are a projection of state the agent already owns — nothing is cached, so
+two sources of truth can never disagree. Every path parameter is resolved and
+checked against the project root before anything is read; `..` is a 403, not a
+file. Anything that changes the *machine* goes through the agent's tools, with
+its permissions and its approvals: the UI has no privileged path to the
+filesystem or the shell.

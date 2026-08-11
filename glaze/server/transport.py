@@ -56,6 +56,17 @@ class TransportError(GlazeError):
     code = "transport_error"
 
 
+class Refused(GlazeError):
+    """A request the caller is not allowed to make, as opposed to a bad one.
+
+    Separate from :class:`TransportError` so the status code is decided by the
+    type raised rather than by matching on the message — a rule that quietly
+    stops applying the first time someone rewords an error string.
+    """
+
+    code = "refused"
+
+
 @dataclass(slots=True)
 class Request:
     """One parsed HTTP request."""
@@ -434,7 +445,7 @@ class Server:
             # A refused path or a bad argument is the caller's problem, not a
             # server fault. Returning 500 for it makes a UI show "something went
             # wrong" where it should show what was actually refused.
-            status = 403 if "outside the open project" in exc.message else 400
+            status = 403 if isinstance(exc, Refused) else 400
             return Response.error(status, exc.message)
 
     async def _upgrade(
@@ -477,6 +488,7 @@ def _constant_time_equal(left: str, right: str) -> bool:
 __all__ = [
     "MAX_BODY_BYTES",
     "MAX_FRAME_BYTES",
+    "Refused",
     "Request",
     "Response",
     "Server",

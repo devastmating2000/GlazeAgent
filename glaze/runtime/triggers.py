@@ -192,6 +192,11 @@ class TriggerEngine(BaseService):
     ) -> None:
         super().__init__()
         self._events = events
+        #: A master switch, separate from each trigger's own. Turning
+        #: proactivity off in settings must not disable every rule
+        #: individually, or turning it back on would forget which ones the
+        #: user had silenced.
+        self.enabled = True
         self.quiet_hours = quiet_hours or QuietHours()
         self.max_pending = max_pending
         self.min_gap = min_gap
@@ -230,6 +235,8 @@ class TriggerEngine(BaseService):
         build at 3am is still not worth waking someone for.
         """
         moment = now or utc_now()
+        if not self.enabled:
+            return False, "proactivity is switched off"
         if self.quiet_hours.active():
             return False, "quiet hours"
         if len(self._pending) >= self.max_pending:
