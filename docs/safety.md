@@ -45,6 +45,17 @@ Everything else is opt-in:
 | `email.read` / `email.send` | reading / sending mail |
 | `location` | inferring where you are from your IP |
 | `camera` / `microphone` | webcam / microphone capture |
+| `vcs.read` / `vcs.write` | reading repository history / committing and pushing |
+| `package.manage` | installing and removing packages |
+| `system.control` | starting and stopping services, changing the power state |
+| `registry.read` / `registry.write` | reading / editing the Windows registry |
+| `browser.control` | driving a real browser: navigating, clicking, filling forms |
+| `contacts` | reading and editing the address book (other people's details) |
+
+`notes`, `tasks` and `vcs.read` are granted by default alongside the read-only
+set: they are reversible, local, and an assistant that cannot keep a to-do list
+or read a git log is much less useful. `contacts` is not, because it holds other
+people's data rather than yours.
 
 `permissions: ["*"]` grants everything. Reach for it only on a machine you do
 not mind being wrong about.

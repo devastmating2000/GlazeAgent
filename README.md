@@ -165,10 +165,16 @@ trigger a genuine re-plan rather than a retry of the same steps.
 completed tasks, and learned facts. Search is hybrid — embeddings for paraphrase,
 FTS for exact tokens. The default embedder is offline and dependency-free.
 
-**Skills** are the unit of distribution and of permission. Sixteen ship built in
-(87 tools); a new one is a folder with a `SKILL` object dropped into
+**Skills** are the unit of distribution and of permission. Forty-seven ship
+built in (338 tools); a new one is a folder with a `SKILL` object dropped into
 `~/.local/share/glaze/skills/`, picked up on next start or immediately with hot
 reload. The core never changes.
+
+Past about fifty tools a catalogue stops fitting in a prompt, and a model shown
+three hundred options chooses worse than one shown thirty. The **tool router**
+shortlists by relevance to the request using the metadata every tool already
+declares. Below `agent.max_visible_tools` it does nothing and everything is
+offered.
 
 **Providers** are equally pluggable: OpenAI, Anthropic, Gemini, Ollama,
 OpenRouter, LM Studio, anything OpenAI-compatible. Backends without native
@@ -196,8 +202,37 @@ Full details in [`docs/architecture.md`](docs/architecture.md).
 | `notifications` | desktop notifications, reminders, timers |
 | `memory` | remember, recall, forget, habits |
 | `datetime` | time, timezones, date arithmetic, timers |
+| `notes` / `tasks` / `contacts` | Markdown notes, to-dos with due dates, address book |
+| `undo` / `jobs` | reverse recent changes; track background work |
 
-`glaze tools` lists all 87 with their risk level and whether your permissions
+**Developer and systems work**
+
+| skill | what it does |
+| --- | --- |
+| `git` / `github` | history, diffs, branches, blame; issues and PRs (read-only) |
+| `code` | search, symbols, structure, definitions |
+| `build` | compile C/C++, parse diagnostics, explain linker errors, CMake, include graphs |
+| `binary` | ELF/PE/Mach-O headers, sections, imports, strings, entropy, hardening |
+| `disasm` | disassembly, symbols, demangling, C→assembly, call graphs |
+| `quality` | complexity, duplication, dead code, comment quality, naming, TODOs |
+| `advisor` | expert review: kernel, hypervisor, C++ lifetimes, concurrency, UB, ImGui, crashes |
+| `docker` / `packages` / `environment` | containers, package managers, environment variables |
+| `data` / `text` / `math` | CSV/JSON/SQLite, transforms and encodings, safe expression evaluation |
+
+**System and web**
+
+| skill | what it does |
+| --- | --- |
+| `services` | list, inspect, start, stop and restart system services |
+| `power` | battery, lock, sleep, shutdown, restart |
+| `hardware` | CPU features, GPU, displays, audio devices, drives, USB |
+| `registry` | read, search and edit the Windows registry |
+| `files` | compare, deduplicate, measure, watch, hash, read spreadsheets |
+| `webauto` | drive a real browser: click, fill forms, read rendered pages, tabs, cookies |
+| `network` / `security` / `feeds` | connectivity and DNS, hashing and secret scanning, RSS |
+| `images` / `documents` / `ai` | image editing, PDF/DOCX extraction, summarise and classify |
+
+`glaze tools` lists all 338 with their risk level and whether your permissions
 currently allow them.
 
 ## Safety
@@ -224,6 +259,7 @@ the redactor at startup. See [`docs/safety.md`](docs/safety.md).
 | | |
 | --- | --- |
 | [architecture.md](docs/architecture.md) | how the layers fit together and why |
+| [capabilities.md](docs/capabilities.md) | subsystem-by-subsystem audit: what exists, and what was deliberately not built |
 | [getting-started.md](docs/getting-started.md) | install, configure, first tasks |
 | [configuration.md](docs/configuration.md) | every setting, explained |
 | [skills.md](docs/skills.md) | writing and distributing a skill |

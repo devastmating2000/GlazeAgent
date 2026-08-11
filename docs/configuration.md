@@ -106,6 +106,11 @@ agent:
   include_memory: true         # inject the memory block into the system prompt
   max_observation_chars: 8000  # truncation budget for tool output
   system_prompt_extra: null    # appended to the system prompt
+  verify_answers: true         # audit the answer against the goal before returning
+  ask_when_unsure: true        # ask rather than guess when confidence is low
+  max_visible_tools: 48        # above this, the router shortlists by relevance
+  working_memory: true         # carry distilled facts between steps of a run
+  rollback: true               # snapshot files before destructive calls
   planner:
     mode: auto                 # auto | always | never
     max_steps: 12
@@ -116,6 +121,13 @@ agent:
     step_retries: 2
     complexity_threshold: 2    # in auto mode, plan at or above this
 ```
+
+`verify_answers` costs one extra model call, and only when the outcome is
+genuinely open — a plain question answered from one successful read is not
+audited. `max_visible_tools` matters once the catalogue is large: with 338
+built-in tools, offering every schema every turn would dominate the context
+window, so the router picks the relevant ones. Raise it if you would rather the
+model saw everything.
 
 Turning `reflection` off saves a model call per iteration at the cost of worse
 stopping decisions. `planner.mode: never` is fastest and fine for
@@ -151,7 +163,8 @@ Covered in [safety.md](safety.md).
 
 ```yaml
 safety:
-  permissions: [filesystem.read, system.info, clipboard, network, notifications, memory.write]
+  permissions: [filesystem.read, system.info, clipboard, network,
+                notifications, memory.write, notes, tasks, vcs.read]
   confirm_at: high             # safe | low | medium | high | critical
   deny_at: null
   approvals: console           # console | auto | deny
