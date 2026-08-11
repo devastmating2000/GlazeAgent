@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, TypeAlias
 
-JSONValue: TypeAlias = "str | int | float | bool | None | list[JSONValue] | dict[str, JSONValue]"
+JSONValue: TypeAlias = "str | int | float | bool | list[JSONValue] | dict[str, JSONValue] | None"
 JSONObject: TypeAlias = dict[str, Any]
 
 
@@ -88,6 +88,21 @@ class Permission(str, Enum):
     PROCESS_CONTROL = "process.control"
     MEMORY_WRITE = "memory.write"
     APP_CONTROL = "app.control"
+
+    # Local personal stores. `notes` and `tasks` live in Glaze's own data
+    # directory and are granted by default: they are reversible, private to
+    # this machine, and an assistant that cannot keep a to-do list is much less
+    # useful. `contacts` holds other people's details, so it stays opt-in.
+    NOTES = "notes"
+    TASKS = "tasks"
+    CONTACTS = "contacts"
+
+    # Source control. Reading history is separate from rewriting it or pushing.
+    VCS_READ = "vcs.read"
+    VCS_WRITE = "vcs.write"
+
+    # Installing software is its own decision, distinct from running a command.
+    PACKAGE_MANAGE = "package.manage"
 
     @classmethod
     def parse(cls, value: str | Permission) -> Permission:

@@ -143,6 +143,9 @@ safety:
     - network
     - notifications
     - memory.write
+    - notes            # local note store, in Glaze's own data directory
+    - tasks            # local to-do list
+    - vcs.read         # read git history; vcs.write is needed to commit or push
     # - filesystem.write
     # - shell.exec
     # - desktop.control
@@ -153,6 +156,9 @@ safety:
     # - email.read
     # - email.send
     # - location
+    # - contacts        # other people's details, so opt-in
+    # - vcs.write       # commit, push, stash, checkout
+    # - package.manage  # install/remove packages
 
   confirm_at: high         # safe | low | medium | high | critical
   deny_at: null            # refuse outright at or above this level

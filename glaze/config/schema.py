@@ -374,6 +374,9 @@ class SafetyConfig(_Section):
             Permission.NETWORK.value,
             Permission.NOTIFICATIONS.value,
             Permission.MEMORY_WRITE.value,
+            Permission.NOTES.value,
+            Permission.TASKS.value,
+            Permission.VCS_READ.value,
         ]
     )
     confirm_at: str = Field(default="high", description="Risk level requiring confirmation.")

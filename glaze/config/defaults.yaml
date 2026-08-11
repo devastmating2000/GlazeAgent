@@ -128,6 +128,9 @@ safety:
     - network
     - notifications
     - memory.write
+    - notes
+    - tasks
+    - vcs.read
   confirm_at: high
   approvals: console
   approval_timeout_s: 120

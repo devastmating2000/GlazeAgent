@@ -317,7 +317,7 @@ class HttpClient:
         timeout: float,
     ) -> AsyncIterator[str]:
         """Blocking urllib read pumped into an asyncio queue by a worker thread."""
-        queue: asyncio.Queue[str | None | BaseException] = asyncio.Queue(maxsize=256)
+        queue: asyncio.Queue[str | BaseException | None] = asyncio.Queue(maxsize=256)
         loop = asyncio.get_running_loop()
 
         def _pump() -> None:
