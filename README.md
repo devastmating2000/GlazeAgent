@@ -165,8 +165,8 @@ trigger a genuine re-plan rather than a retry of the same steps.
 completed tasks, and learned facts. Search is hybrid — embeddings for paraphrase,
 FTS for exact tokens. The default embedder is offline and dependency-free.
 
-**Skills** are the unit of distribution and of permission. Forty-seven ship
-built in (338 tools); a new one is a folder with a `SKILL` object dropped into
+**Skills** are the unit of distribution and of permission. Fifty-one ship
+built in (369 tools); a new one is a folder with a `SKILL` object dropped into
 `~/.local/share/glaze/skills/`, picked up on next start or immediately with hot
 reload. The core never changes.
 
@@ -203,6 +203,7 @@ Full details in [`docs/architecture.md`](docs/architecture.md).
 | `memory` | remember, recall, forget, habits |
 | `datetime` | time, timezones, date arithmetic, timers |
 | `notes` / `tasks` / `contacts` | Markdown notes, to-dos with due dates, address book |
+| `suggestions` | what Glaze noticed unprompted, and the rules behind it |
 | `undo` / `jobs` | reverse recent changes; track background work |
 
 **Developer and systems work**
@@ -216,6 +217,9 @@ Full details in [`docs/architecture.md`](docs/architecture.md).
 | `disasm` | disassembly, symbols, demangling, C→assembly, call graphs |
 | `quality` | complexity, duplication, dead code, comment quality, naming, TODOs |
 | `advisor` | expert review: kernel, hypervisor, C++ lifetimes, concurrency, UB, ImGui, crashes |
+| `edit` | change code by anchored snippet, atomically, reversibly |
+| `lsp` | definitions, references, types, call hierarchy and semantic rename |
+| `debug` | breakpoints, stepping, stack frames, variables, expression evaluation |
 | `docker` / `packages` / `environment` | containers, package managers, environment variables |
 | `data` / `text` / `math` | CSV/JSON/SQLite, transforms and encodings, safe expression evaluation |
 
@@ -232,7 +236,7 @@ Full details in [`docs/architecture.md`](docs/architecture.md).
 | `network` / `security` / `feeds` | connectivity and DNS, hashing and secret scanning, RSS |
 | `images` / `documents` / `ai` | image editing, PDF/DOCX extraction, summarise and classify |
 
-`glaze tools` lists all 338 with their risk level and whether your permissions
+`glaze tools` lists all 369 with their risk level and whether your permissions
 currently allow them.
 
 ## Safety

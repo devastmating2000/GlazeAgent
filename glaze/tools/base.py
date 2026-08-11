@@ -99,6 +99,8 @@ class ToolContext:
     jobs: Any = None
     #: This run's distilled facts, so a tool can leave a note for later steps.
     working: Any = None
+    #: Proactivity engine, for surfacing what was noticed unprompted.
+    triggers: Any = None
 
     def setting(self, key: str, default: Any = None) -> Any:
         return self.settings.get(key, default)

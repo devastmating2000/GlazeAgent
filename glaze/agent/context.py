@@ -53,6 +53,8 @@ class AgentContext:
     journal: RollbackJournal | None = None
     #: Long-running work started by tools and awaited outside the turn.
     jobs: JobManager | None = None
+    #: Raises suggestions from things nobody asked about.
+    triggers: Any = None
 
     def granted_permissions(self) -> set[Any]:
         return self.config.safety.granted_permissions()

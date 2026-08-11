@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from datetime import time as dtime
+from datetime import timedelta
 from typing import Any
 
 from glaze.agent.context import AgentContext, RunState
@@ -32,6 +34,7 @@ from glaze.observability.logging import configure_logging, get_logger
 from glaze.observability.metrics import MetricsRegistry, get_metrics
 from glaze.observability.tracing import Tracer, get_tracer
 from glaze.runtime.jobs import JobManager
+from glaze.runtime.triggers import QuietHours, TriggerEngine, default_triggers
 from glaze.safety.approvals import (
     ApprovalBroker,
     AutoApproveBroker,
@@ -105,6 +108,7 @@ class GlazeApp:
             else NullRollbackJournal()
         )
         self.jobs = JobManager(events=self.events, max_concurrent=config.agent.max_parallel_tools)
+        self.triggers = _build_triggers(config, self.events)
         self.agent: Agent | None = None
         self.wakeword: Any = None
         self.voice: Any = None
@@ -146,6 +150,27 @@ class GlazeApp:
         app = cls(config, approvals=approvals)
         await app.start(with_voice=start_voice)
         return app
+
+    def _trigger_context(self) -> dict[str, Any]:
+        """State the sweeping triggers watch: disk, battery, uncommitted work.
+
+        Cheap and best-effort — this runs on a timer, so anything that could
+        block or fail is skipped rather than allowed to hold up the sweep.
+        """
+        import shutil
+
+        context: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            usage = shutil.disk_usage(str(self.config.paths.workspace))
+            context["disk_free_percent"] = round(usage.free / usage.total * 100, 1)
+        with contextlib.suppress(Exception):
+            import psutil
+
+            battery = psutil.sensors_battery()
+            if battery is not None:
+                context["battery_percent"] = round(battery.percent, 1)
+                context["plugged_in"] = bool(battery.power_plugged)
+        return context
 
     def _skill_context(self, name: str, settings: dict[str, Any]) -> SkillContext:
         return SkillContext(
@@ -209,9 +234,13 @@ class GlazeApp:
             router=self.router,
             journal=self.journal,
             jobs=self.jobs,
+            triggers=self.triggers,
         )
         self.agent = Agent(context, tracer=self.tracer)
         self.services.add(self.jobs, critical=False)
+        if self.triggers is not None:
+            self.triggers.context_provider = self._trigger_context
+            self.services.add(self.triggers, critical=False)
 
         self._register_services(context)
 
@@ -267,6 +296,8 @@ class GlazeApp:
         self.container.register_instance(ToolRouter, self.router)
         self.container.register_instance(RollbackJournal, self.journal)
         self.container.register_instance(JobManager, self.jobs)
+        if self.triggers is not None:
+            self.container.register_instance(TriggerEngine, self.triggers)
         if self.agent is not None:
             self.container.register_instance(Agent, self.agent)
 
@@ -442,3 +473,32 @@ async def run_once(prompt: str, config: AppConfig | None = None) -> str:
 
 
 __all__ = ["GlazeApp", "run_once"]
+
+
+def _build_triggers(config: AppConfig, events: EventBus) -> TriggerEngine | None:
+    """The proactivity engine, or None when the user has switched it off."""
+    settings = config.triggers
+    if not settings.enabled:
+        return None
+
+    def _parse(value: str) -> dtime:
+        hour, _, minute = value.partition(":")
+        return dtime(int(hour), int(minute))
+
+    engine = TriggerEngine(
+        events=events,
+        quiet_hours=QuietHours(
+            start=_parse(settings.quiet_start),
+            end=_parse(settings.quiet_end),
+            enabled=settings.quiet_hours,
+        ),
+        max_pending=settings.max_pending,
+        min_gap=timedelta(minutes=settings.min_gap_minutes),
+        sweep_interval=settings.sweep_interval_s,
+    )
+    disabled = set(settings.disabled)
+    for trigger in default_triggers():
+        if trigger.name in disabled:
+            trigger.enabled = False
+        engine.add(trigger)
+    return engine

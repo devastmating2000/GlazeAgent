@@ -211,8 +211,28 @@ themselves.
 
 ---
 
+## Added after the first audit
+
+Four subsystems that the audit did not list, because the reference inventory
+does not name them — and each one changes what Glaze *is* rather than what it
+knows.
+
+| capability | where | why it matters |
+| --- | --- | --- |
+| Code editing | `glaze/editing/`, `edit` skill | Glaze could read and judge code but not change it. Edits are anchored to content rather than line numbers, applied as transactions, and reversible as a whole. |
+| Semantic code understanding | `glaze/lsp/`, `lsp` skill | Everything before this was regex plus `ast` for Python. A language server gives exact definitions, references, types and renames in every language that has one. |
+| Debugging | `glaze/debugger/`, `debug` skill | `advisor.crash` reads debugger output; this issues the commands. Breakpoints, stepping, real locals, expressions evaluated in the frame that failed. |
+| Initiative | `glaze/runtime/triggers.py`, `suggestions` skill | Everything else is reactive. Triggers propose — never act — subject to quiet hours, cooldowns, rate limits, and dismissals that stick. |
+
+The design constraint on the last one is worth stating: the hard part of
+proactivity is not noticing things, it is deciding that most of what you noticed
+is not worth interrupting for. An assistant that interrupts badly gets muted,
+and a muted assistant has no initiative at all.
+
+---
+
 ## Inventory
 
-47 skills, 338 tools. `glaze tools` lists them with risk levels and whether your
+51 skills, 369 tools. `glaze tools` lists them with risk levels and whether your
 permissions currently allow each one; `glaze skills` shows which loaded and any
 that failed.

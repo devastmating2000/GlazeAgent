@@ -179,6 +179,28 @@ safety:
   dry_run: false
 ```
 
+## triggers
+
+Proactivity: when Glaze may say something you did not ask for. Triggers only
+ever *propose* — accepting one is what runs it.
+
+```yaml
+triggers:
+  enabled: true
+  quiet_hours: true            # say nothing unprompted in the window below
+  quiet_start: "22:00"
+  quiet_end: "08:00"
+  max_pending: 5               # suggestions allowed to queue up unread
+  min_gap_minutes: 5           # minimum gap between non-urgent suggestions
+  sweep_interval_s: 300        # how often state-watching triggers are evaluated
+  disabled: []                 # trigger names to switch off entirely
+```
+
+Urgency buys past the rate limit but never past quiet hours: a broken build at
+3am is still not worth waking someone for. Dismissing a suggestion suppresses
+that trigger for six hours, and three dismissals disable it — `suggestions.rules`
+lists what is on and turns them back on.
+
 ## wakeword and voice
 
 Covered in [voice.md](voice.md).

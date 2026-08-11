@@ -503,6 +503,33 @@ class ScheduledTaskConfig(_Section):
     announce: bool = Field(default=False, description="Speak/print the result when it finishes.")
 
 
+class TriggersConfig(_Section):
+    """Proactivity: when Glaze may say something you did not ask for."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Let triggers raise suggestions. They only ever propose; "
+        "nothing runs until you accept it.",
+    )
+    quiet_hours: bool = Field(
+        default=True, description="Say nothing unprompted between the hours below."
+    )
+    quiet_start: str = Field(default="22:00", pattern=r"^\d{1,2}:\d{2}$")
+    quiet_end: str = Field(default="08:00", pattern=r"^\d{1,2}:\d{2}$")
+    max_pending: int = Field(
+        default=5, ge=1, le=50, description="Suggestions allowed to queue up unread."
+    )
+    min_gap_minutes: float = Field(
+        default=5.0, gt=0, description="Minimum gap between non-urgent suggestions."
+    )
+    sweep_interval_s: float = Field(
+        default=300.0, gt=0, description="How often state-watching triggers are evaluated."
+    )
+    disabled: list[str] = Field(
+        default_factory=list, description="Trigger names to switch off entirely."
+    )
+
+
 class SchedulerConfig(_Section):
     enabled: bool = False
     tasks: list[ScheduledTaskConfig] = Field(default_factory=list)
@@ -527,6 +554,7 @@ class AppConfig(_Section):
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    triggers: TriggersConfig = Field(default_factory=TriggersConfig)
 
     #: Populated by the loader; never set in a config file.
     source_path: Path | None = Field(default=None, exclude=True)

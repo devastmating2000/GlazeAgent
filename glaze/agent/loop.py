@@ -556,6 +556,7 @@ class Agent:
             journal=self.ctx.journal,
             jobs=self.ctx.jobs,
             working=state.working,
+            triggers=self.ctx.triggers,
         )
         results = await self.ctx.executor.execute_calls(list(calls), tool_context)
 
