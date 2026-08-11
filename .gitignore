@@ -44,3 +44,9 @@ assets/cache/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Desktop app build output
+desktop/node_modules/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/

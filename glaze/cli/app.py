@@ -98,6 +98,17 @@ def build_parser() -> argparse.ArgumentParser:
     config_cmd.add_argument("--output", help="where to write (config init)")
     config_cmd.add_argument("--secrets", action="store_true", help="do not redact secrets")
 
+    serve = sub.add_parser(
+        "serve", help="run the Agent API for the desktop app or another front end"
+    )
+    serve.add_argument("--host", default="127.0.0.1", help="loopback only")
+    serve.add_argument("--port", type=int, default=8765, help="0 picks a free port")
+    serve.add_argument(
+        "--print-handshake",
+        action="store_true",
+        help="emit {url, token} as JSON on the first line, for a launcher to read",
+    )
+
     sub.add_parser("doctor", help="check the installation and report what works")
     sub.add_parser("providers", help="list available LLM provider types")
 
@@ -343,6 +354,40 @@ async def cmd_config(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+async def cmd_serve(args: argparse.Namespace, console: Console) -> int:
+    """Run the Agent API. The CLI is unaffected; this is a second front door."""
+    from glaze.server import DesktopServer
+
+    app = await _build_app(args)
+    server = DesktopServer(app, host=args.host, port=args.port)
+    await server.start()
+
+    if args.print_handshake:
+        # The desktop launcher reads this line to learn where to connect and
+        # with what token. Printed before anything else so it is line one.
+        print(json.dumps({"url": server.url, "token": server.token}), flush=True)
+    else:
+        console.print(BANNER, style="cyan")
+        console.print(f"Agent API on {server.url}", style="bold")
+        console.print(f"token: {server.token}", style="dim")
+        console.print("")
+        console.print(
+            f"{len(app.skills.loaded)} skills, {len(app.registry)} tools, "
+            f"project {app.config.paths.workspace}",
+            style="dim",
+        )
+        console.print("Ctrl-C to stop.", style="dim")
+
+    try:
+        await server.serve_forever()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await server.stop()
+        await app.stop()
+    return 0
+
+
 async def cmd_doctor(args: argparse.Namespace, console: Console) -> int:
     console.print(BANNER, style="cyan")
     app = await _build_app(args)
@@ -463,6 +508,7 @@ COMMANDS = {
     "skills": cmd_skills,
     "memory": cmd_memory,
     "config": cmd_config,
+    "serve": cmd_serve,
     "doctor": cmd_doctor,
     "providers": cmd_providers,
     "devices": cmd_devices,

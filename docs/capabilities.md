@@ -222,6 +222,7 @@ knows.
 | Code editing | `glaze/editing/`, `edit` skill | Glaze could read and judge code but not change it. Edits are anchored to content rather than line numbers, applied as transactions, and reversible as a whole. |
 | Semantic code understanding | `glaze/lsp/`, `lsp` skill | Everything before this was regex plus `ast` for Python. A language server gives exact definitions, references, types and renames in every language that has one. |
 | Debugging | `glaze/debugger/`, `debug` skill | `advisor.crash` reads debugger output; this issues the commands. Breakpoints, stepping, real locals, expressions evaluated in the frame that failed. |
+| Desktop interface | `glaze/server/`, `desktop/` | The CLI was the only way in. An Agent API over WebSocket and HTTP lets a desktop shell — or anything else — drive the same runtime without a second copy of the agent. |
 | Initiative | `glaze/runtime/triggers.py`, `suggestions` skill | Everything else is reactive. Triggers propose — never act — subject to quiet hours, cooldowns, rate limits, and dismissals that stick. |
 
 The design constraint on the last one is worth stating: the hard part of

@@ -181,7 +181,13 @@ OpenRouter, LM Studio, anything OpenAI-compatible. Backends without native
 function calling are driven through a JSON tool protocol, so the agent never
 branches on provider capabilities.
 
-Full details in [`docs/architecture.md`](docs/architecture.md).
+**Two front ends, one runtime.** `glaze chat` and Glaze Desktop are both
+clients of the same agent. The desktop app talks to it over a documented
+JSON protocol (`glaze serve`), so the interface holds no agent logic and the
+agent holds no rendering logic — a capability added to one appears in both.
+
+Full details in [`docs/architecture.md`](docs/architecture.md); the desktop app
+is in [`desktop/`](desktop/README.md).
 
 ## What it can do
 
