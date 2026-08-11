@@ -11,14 +11,51 @@
  * capability that works in the UI works in the CLI and vice versa.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const devServer = process.env.VITE_DEV_SERVER_URL;
+
+/** Where the built renderer lives, next to this file's own output directory. */
+const RENDERER = path.join(here, "..", "dist");
+
+/**
+ * The scheme the built interface is served from.
+ *
+ * Not `file://`, and the reason is worth writing down because the symptom is a
+ * black window with nothing in the console you would think to open. A `file://`
+ * page has the origin `null`, and Chromium refuses to fetch ES modules across a
+ * null origin — "Cross origin requests are only supported for protocol schemes:
+ * chrome, chrome-extension, ..., http, https". Vite emits exactly one ES module
+ * as the entry point, so the whole application silently fails to load and you
+ * are left looking at `backgroundColor`.
+ *
+ * Registering a scheme of our own fixes it at the root rather than working
+ * around it: the page gets a real, stable origin, modules load, `'self'` in the
+ * Content-Security-Policy means something, and nothing has to be served over a
+ * local HTTP port that other processes could reach.
+ */
+const SCHEME = "glaze";
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+
+// The renderer talks to exactly one thing: the agent, on loopback. On a machine
+// with a proxy configured — a corporate network, a debugging proxy, a sandbox —
+// Chromium will happily send that connection to the proxy, which cannot reach
+// 127.0.0.1 and fails the TLS handshake. The window then sits there
+// "connecting" forever with nothing in it. Loopback is never something to
+// proxy, so say so.
+app.commandLine.appendSwitch("proxy-bypass-list", "<local>;127.0.0.1;localhost;[::1]");
 
 type Handshake = { url: string; token: string };
 
@@ -96,6 +133,29 @@ function startAgent(): Promise<Handshake> {
   });
 }
 
+/**
+ * Serve the built interface from ``glaze://app/…``.
+ *
+ * Every request is resolved inside :data:`RENDERER` and refused if it lands
+ * outside — a renderer bug should not be able to read the user's home directory
+ * through its own asset loader.
+ */
+function serveRenderer() {
+  protocol.handle(SCHEME, async (request) => {
+    const { pathname } = new URL(request.url);
+    const relative = decodeURIComponent(pathname).replace(/^\/+/, "") || "index.html";
+    const target = path.join(RENDERER, relative);
+
+    if (!target.startsWith(RENDERER + path.sep) && target !== RENDERER) {
+      return new Response("forbidden", { status: 403 });
+    }
+    if (!fs.existsSync(target)) {
+      return new Response(`not found: ${relative}`, { status: 404 });
+    }
+    return net.fetch(pathToFileURL(target).toString());
+  });
+}
+
 function createWindow() {
   window = new BrowserWindow({
     width: 1440,
@@ -111,7 +171,7 @@ function createWindow() {
     trafficLightPosition: { x: 14, y: 16 },
     ...(process.platform !== "darwin" ? { frame: false } : {}),
     webPreferences: {
-      preload: path.join(here, "preload.mjs"),
+      preload: path.join(here, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -133,14 +193,39 @@ function createWindow() {
     }
   });
 
+  // A window that fails to load its own interface shows a black rectangle and
+  // says nothing, which is the hardest kind of bug to report. These three make
+  // it announce itself instead.
+  window.webContents.on("did-fail-load", (_event, code, description, url) => {
+    const message = `The interface did not load.\n\n${description} (${code})\n${url}`;
+    process.stderr.write(`${message}\n`);
+    window?.webContents.executeJavaScript(
+      `document.body.innerHTML = ${JSON.stringify(
+        `<pre style="color:#f2777a;font:13px monospace;padding:24px;white-space:pre-wrap">${message}</pre>`
+      )}`
+    );
+  });
+  window.webContents.on("render-process-gone", (_event, details) => {
+    process.stderr.write(`The interface crashed: ${details.reason}\n`);
+  });
+  window.webContents.on("console-message", (_event, level, message, line, source) => {
+    // Renderer errors are invisible unless devtools are open; a black window is
+    // usually one of these and nobody thinks to look.
+    if (level >= 2) process.stderr.write(`renderer: ${message} (${source}:${line})\n`);
+  });
+
   if (devServer) {
     void window.loadURL(devServer);
   } else {
-    void window.loadFile(path.join(here, "..", "dist", "index.html"));
+    void window.loadURL(`${SCHEME}://app/index.html`);
   }
+
+  if (process.env.GLAZE_DEVTOOLS) window.webContents.openDevTools({ mode: "detach" });
 }
 
 app.whenReady().then(async () => {
+  serveRenderer();
+
   ipcMain.handle("agent:handshake", () => handshake);
   ipcMain.handle("agent:log", () => agentLog.join(""));
 

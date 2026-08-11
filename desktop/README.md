@@ -161,6 +161,32 @@ Saving writes the config file the settings came from, or creates the standard
 one (`~/.config/glaze/config.yaml`) when you have never had one. The footer
 shows which.
 
+## Two things that must not be "simplified"
+
+Both were bugs, both showed the same symptom — a black window — and neither
+names itself in any log you would think to open.
+
+**The interface is served from `glaze://app`, not `file://`.** A `file://`
+document has the origin `null`, and Chromium refuses to fetch ES modules across
+a null origin. Vite emits exactly one ES module as the entry point, so the whole
+application fails to load and you are left looking at `backgroundColor`.
+`main.ts` registers a privileged scheme and serves `dist/` through it, which
+also gives the page a real origin for CSP to mean anything. Switching back to
+`loadFile` reintroduces the black window.
+
+**The preload is built as CommonJS, named `.cjs`.** Electron loads preload
+scripts before the module system exists, so they cannot be ES modules. This
+package is `"type": "module"`, which makes a plain `.js` file ESM — hence the
+explicit `format: "cjs"` and `preload.cjs` in `vite.config.ts`. Without it the
+bundle is CommonJS content in an `.mjs` file, every window starts with "require
+is not defined in ES module scope", `window.glaze` never exists, and nothing
+works.
+
+Because the page has a real origin, every request to the agent is cross-origin:
+the server answers `OPTIONS` preflights and echoes the allowed origin, and it
+refuses any other origin outright. See `ALLOWED_ORIGINS` in
+`glaze/server/transport.py` — it has to agree with `SCHEME` in `main.ts`.
+
 ## Why Electron and not a browser tab
 
 The renderer never sees Node: context isolation on, node integration off, and a

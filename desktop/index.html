@@ -3,10 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <!-- No remote anything: the shell is local, and a desktop app that can be
-         told what to load over the network is not a desktop app. -->
+         told what to load over the network is not a desktop app.
+         `glaze:` is the scheme the built interface is served from, and the dev
+         server is http on loopback; the agent is reached over loopback too. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://127.0.0.1:* ws://127.0.0.1:*"
+      content="default-src 'self' glaze:; style-src 'self' glaze: 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"
     />
     <title>Glaze</title>
   </head>

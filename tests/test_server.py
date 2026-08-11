@@ -31,7 +31,14 @@ from glaze.server.app import DesktopServer, _read_text, _search, _walk_tree
 from glaze.server.bridge import Bridge, BridgeError, Session, Turn
 from glaze.server.projects import MAX_RECENT, ProjectError, ProjectStore, describe
 from glaze.server.settings import REDACTED, SettingsError, SettingsService
-from glaze.server.transport import Response, Server, TransportError, accept_key, new_token
+from glaze.server.transport import (
+    DESKTOP_ORIGIN,
+    Response,
+    Server,
+    TransportError,
+    accept_key,
+    new_token,
+)
 from glaze.tools.executor import ExecutionOptions
 
 
@@ -176,14 +183,15 @@ async def server(workspace):
 # --------------------------------------------------------------------------- #
 # A tiny HTTP/WS client. Writing one is how the framing gets tested.
 # --------------------------------------------------------------------------- #
-async def request(
+async def _exchange(
     server: DesktopServer,
     method: str,
     path: str,
     *,
     token: str | None = "auto",
     body: Any = None,
-) -> tuple[int, Any]:
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[bytes, bytes], Any]:
     reader, writer = await asyncio.open_connection("127.0.0.1", server.transport.port)
     payload = json.dumps(body).encode() if body is not None else b""
     lines = [f"{method} {path} HTTP/1.1", "Host: localhost"]
@@ -191,6 +199,8 @@ async def request(
         lines.append(f"Authorization: Bearer {server.token}")
     elif token:
         lines.append(f"Authorization: Bearer {token}")
+    for name, value in (headers or {}).items():
+        lines.append(f"{name}: {value}")
     if payload:
         lines.append("Content-Type: application/json")
     lines.append(f"Content-Length: {len(payload)}")
@@ -199,15 +209,44 @@ async def request(
 
     head = await reader.readuntil(b"\r\n\r\n")
     status = int(head.split(b" ")[1])
-    headers = dict(
+    received = dict(
         line.split(b": ", 1)
         for line in head.split(b"\r\n")[1:]
         if b": " in line
     )
-    length = int(headers.get(b"Content-Length", b"0"))
+    length = int(received.get(b"Content-Length", b"0"))
     raw = await reader.readexactly(length) if length else b""
     writer.close()
-    return status, (json.loads(raw) if raw else None)
+    return status, received, (json.loads(raw) if raw else None)
+
+
+async def request(
+    server: DesktopServer,
+    method: str,
+    path: str,
+    *,
+    token: str | None = "auto",
+    body: Any = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    status, _received, payload = await _exchange(
+        server, method, path, token=token, body=body, headers=headers
+    )
+    return status, payload
+
+
+async def request_headers(
+    server: DesktopServer,
+    method: str,
+    path: str,
+    *,
+    token: str | None = "auto",
+    headers: dict[str, str] | None = None,
+) -> dict[bytes, bytes]:
+    _status, received, _payload = await _exchange(
+        server, method, path, token=token, headers=headers
+    )
+    return received
 
 
 class SocketClient:
@@ -282,20 +321,19 @@ class TestTransport:
         assert len(tokens) == 50
         assert all(len(token) >= 30 for token in tokens)
 
-    def test_accept_key_is_the_specified_computation(self):
-        """base64(sha1(key + GUID)) over the key *as received*, not decoded.
+    def test_accept_key_matches_the_published_example(self):
+        """The worked example from RFC 6455, as a literal.
 
-        Correctness against a real peer is covered by the handshake tests below,
-        which fail if a browser or Electron would reject the response.
+        This is the one test in the file that must not compute its own
+        expectation. An earlier version derived it from the same GUID the
+        implementation uses, which is a tautology: the server and a client built
+        from the same constant agree perfectly, every test passes, and no
+        browser will complete the handshake. Only a value copied from the
+        specification catches a wrong magic string — and a wrong one is exactly
+        what that test was hiding.
         """
-        import base64
-        import hashlib
-
-        key = "dGhlIHNhbXBsZSBub25jZQ=="
-        guid = "258EAFA5-E914-47DA-95CA-5AB0DC85B11D"
-        expected = base64.b64encode(hashlib.sha1((key + guid).encode()).digest()).decode()  # noqa: S324
-        assert accept_key(key) == expected
-        assert len(accept_key(key)) == 28  # base64 of 20 sha1 bytes
+        assert accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        assert len(accept_key("dGhlIHNhbXBsZSBub25jZQ==")) == 28  # base64 of 20 sha1 bytes
 
     def test_accept_key_is_deterministic_and_key_dependent(self):
         assert accept_key("aaaa") == accept_key("aaaa")
@@ -1085,3 +1123,55 @@ class TestWriteSandbox:
         )
         assert status == 200
         assert (permitted / "fine" / "README.md").exists()
+
+
+class TestOrigins:
+    """The interface has a real origin now, so the agent has to speak CORS.
+
+    It gained one when the shell stopped loading the built page over `file://`
+    — which it had to, because a `file://` document cannot fetch ES modules and
+    the window was simply black.
+    """
+
+    async def test_the_desktop_origin_may_read_the_reply(self, server):
+        status, _body = await request(
+            server, "GET", "/api/state", headers={"Origin": DESKTOP_ORIGIN}
+        )
+        assert status == 200
+
+    async def test_the_allowed_origin_is_echoed_not_starred(self, server):
+        """These responses carry file contents; `*` would hand them to any page."""
+        headers = await request_headers(
+            server, "GET", "/api/state", headers={"Origin": DESKTOP_ORIGIN}
+        )
+        assert headers[b"Access-Control-Allow-Origin"] == DESKTOP_ORIGIN.encode()
+        assert headers.get(b"Vary") == b"Origin"
+
+    async def test_a_stray_browser_tab_is_refused(self, server):
+        status, body = await request(
+            server, "GET", "/api/state", headers={"Origin": "https://evil.example"}
+        )
+        assert status == 403
+        assert "not allowed" in body["error"]
+
+    async def test_a_script_with_no_origin_still_works(self, server):
+        """curl and the test suite send no Origin; only browsers do."""
+        status, _body = await request(server, "GET", "/api/state")
+        assert status == 200
+
+    async def test_a_preflight_is_answered(self, server):
+        """Without this every POST from the window fails before it is sent."""
+        headers = await request_headers(
+            server,
+            "OPTIONS",
+            "/api/config",
+            token=None,
+            headers={
+                "Origin": DESKTOP_ORIGIN,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        allowed = headers[b"Access-Control-Allow-Headers"].decode().lower()
+        assert b"POST" in headers[b"Access-Control-Allow-Methods"]
+        assert "authorization" in allowed and "content-type" in allowed

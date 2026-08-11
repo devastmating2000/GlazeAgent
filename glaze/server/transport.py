@@ -37,8 +37,12 @@ from glaze.observability.logging import get_logger
 
 _log = get_logger("server.transport")
 
-#: From RFC 6455. Concatenated with the client key to compute the accept value.
-_WS_GUID = "258EAFA5-E914-47DA-95CA-5AB0DC85B11D"
+#: From RFC 6455 §4.2.2. Concatenated with the client key to compute the accept
+#: value. Every character matters and a wrong one is invisible from the inside:
+#: the server and a client that share the mistake agree perfectly, and only a
+#: real browser refuses the handshake. :func:`accept_key` is pinned against the
+#: worked example published in the RFC for exactly that reason.
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 _OPCODE_CONTINUATION = 0x0
 _OPCODE_TEXT = 0x1
@@ -50,6 +54,41 @@ _OPCODE_PONG = 0xA
 #: A desktop client sending more than this in one frame is confused or hostile.
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 MAX_BODY_BYTES = 32 * 1024 * 1024
+
+#: The scheme the desktop shell serves its interface from. It must match
+#: ``SCHEME`` in ``desktop/electron/main.ts``: that page is the client, and its
+#: origin is what the browser puts on every request it makes here.
+DESKTOP_ORIGIN = "glaze://app"
+
+#: Origins allowed to talk to the agent. The built interface, and the Vite dev
+#: server when someone is working on it. Everything else — a page in a browser
+#: that found the port — is refused before the token is even considered.
+ALLOWED_ORIGINS = frozenset(
+    {
+        DESKTOP_ORIGIN,
+        "http://localhost:5273",
+        "http://127.0.0.1:5273",
+    }
+)
+
+
+def _cors(origin: str) -> dict[str, str]:
+    """Headers letting the desktop page read the reply.
+
+    The allowed origin is echoed rather than ``*`` because these responses carry
+    the contents of the user's files, and it is never ``null``: that was correct
+    only while the interface loaded over ``file://``, and stopped being correct
+    the moment it got a real origin.
+    """
+    if origin not in ALLOWED_ORIGINS:
+        return {}
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        "Access-Control-Max-Age": "600",
+        "Vary": "Origin",
+    }
 
 
 class TransportError(GlazeError):
@@ -132,9 +171,10 @@ class Response:
             "Content-Type": self.content_type,
             "Content-Length": str(len(self.body)),
             "Connection": "close",
-            # The desktop shell is the only intended client, but a stray browser
-            # tab should not be able to read a port that can run shell commands.
-            "Access-Control-Allow-Origin": "null",
+            # Cross-origin headers are added per request by the server, which is
+            # the only place that knows who asked. A response has no default
+            # here on purpose: a stray browser tab that finds this port gets no
+            # permission to read the reply.
             "X-Content-Type-Options": "nosniff",
             **self.headers,
         }
@@ -368,13 +408,36 @@ class Server:
             request = await self._read_request(reader)
             if request is None:
                 return
+
+            origin = request.headers.get("origin", "")
+            if origin and origin not in ALLOWED_ORIGINS:
+                # A page in a browser can reach a loopback port, and the token
+                # is the real defence — but refusing an unknown origin outright
+                # means a stray tab cannot even provoke a reply. Non-browser
+                # callers send no Origin at all and are unaffected.
+                await self._respond(
+                    writer, Response.error(403, f"origin {origin!r} is not allowed")
+                )
+                return
+
+            if request.method == "OPTIONS":
+                # The interface is served from its own scheme, so every request
+                # to the agent is cross-origin and anything with a JSON body or
+                # an Authorization header is preflighted first. An agent that
+                # never answers OPTIONS is an agent whose every POST fails.
+                await self._respond(writer, Response(status=204, headers=_cors(origin)))
+                return
+
             if not self._authorised(request):
                 await self._respond(writer, Response.error(401, "missing or bad token"))
                 return
             if request.wants_upgrade:
                 await self._upgrade(request, reader, writer)
                 return
-            await self._respond(writer, await self._dispatch(request))
+
+            response = await self._dispatch(request)
+            response.headers.update(_cors(origin))
+            await self._respond(writer, response)
         except TransportError as exc:
             with contextlib.suppress(Exception):
                 await self._respond(writer, Response.error(400, exc.message))
@@ -486,6 +549,8 @@ def _constant_time_equal(left: str, right: str) -> bool:
 
 
 __all__ = [
+    "ALLOWED_ORIGINS",
+    "DESKTOP_ORIGIN",
     "MAX_BODY_BYTES",
     "MAX_FRAME_BYTES",
     "Refused",

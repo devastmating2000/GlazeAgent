@@ -7,7 +7,22 @@ export default defineConfig({
     react(),
     electron({
       main: { entry: "electron/main.ts" },
-      preload: { input: "electron/preload.ts" },
+      preload: {
+        input: "electron/preload.ts",
+        // Preload scripts run in a CommonJS context — Electron loads them
+        // before the module system exists, so `import` is not available to
+        // them. This package is `"type": "module"`, which makes a plain `.js`
+        // file ESM, so the extension has to say otherwise: without this the
+        // bundle is CommonJS content in an `.mjs` file and every window starts
+        // with "require is not defined in ES module scope" and no bridge.
+        vite: {
+          build: {
+            rollupOptions: {
+              output: { format: "cjs", entryFileNames: "preload.cjs" },
+            },
+          },
+        },
+      },
     }),
   ],
   // Relative base: the packaged app loads from file://, where absolute paths
