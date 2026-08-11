@@ -1372,8 +1372,8 @@ class TestSkillCatalogue:
         loaded = await loader.load_all()
 
         assert loader.failures == []
-        assert len(loaded) >= 34
-        assert len(registry) >= 230
+        assert len(loaded) >= 41
+        assert len(registry) >= 270
 
     async def test_new_skills_are_present(self, config) -> None:
         from glaze.config.schema import SkillsConfig
@@ -1391,7 +1391,8 @@ class TestSkillCatalogue:
         for expected in (
             "git", "code", "packages", "docker", "environment", "text", "math",
             "data", "security", "network", "github", "feeds", "notes", "tasks",
-            "contacts", "images", "documents", "ai",
+            "contacts", "images", "documents", "ai", "undo", "jobs",
+            "services", "power", "hardware", "registry", "files",
         ):
             assert expected in names, f"{expected} did not load"
 

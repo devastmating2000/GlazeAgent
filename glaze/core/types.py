@@ -104,6 +104,17 @@ class Permission(str, Enum):
     # Installing software is its own decision, distinct from running a command.
     PACKAGE_MANAGE = "package.manage"
 
+    # Changing what the machine itself does: services, power state, registry.
+    # Reading any of it falls under `system.info`; changing it does not, because
+    # stopping a service or suspending the machine takes capability away from
+    # whatever the user was doing.
+    SYSTEM_CONTROL = "system.control"
+    REGISTRY_READ = "registry.read"
+    REGISTRY_WRITE = "registry.write"
+    #: Driving a real browser: navigating, clicking, filling forms. Distinct
+    #: from `network`, which is only fetching a URL.
+    BROWSER_CONTROL = "browser.control"
+
     @classmethod
     def parse(cls, value: str | Permission) -> Permission:
         if isinstance(value, Permission):
