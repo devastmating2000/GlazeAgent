@@ -28,6 +28,25 @@ from glaze.core.errors import ConfigError
 ENV_PREFIX = "GLAZE_"
 NESTED_SEPARATOR = "__"
 
+#: ``GLAZE_*`` variables that are *not* configuration.
+#:
+#: The env-override mechanism turns every ``GLAZE_SECTION__FIELD`` into a config
+#: key, and ``AppConfig`` forbids unknown keys so that a typo fails loudly. That
+#: is the right trade until something else in the project claims the same
+#: prefix: the desktop shell reads ``GLAZE_PYTHON`` to know which interpreter to
+#: spawn the agent with, and the agent it spawns inherits the variable — so
+#: without this list, documenting that escape hatch would break every start that
+#: used it.
+NON_CONFIG_ENV = frozenset(
+    {
+        "GLAZE_CONFIG",  # selects the file rather than a setting
+        "GLAZE_PYTHON",  # interpreter the desktop shell spawns the agent with
+        "GLAZE_CWD",  # working directory for that child process
+        "GLAZE_NO_VENV",  # launcher: use the current interpreter
+        "GLAZE_NO_PAUSE",  # launcher: do not hold the window open on exit
+    }
+)
+
 #: Searched in order; the first existing file wins.
 CONFIG_SEARCH_PATHS: tuple[Path, ...] = (
     Path("glaze.yaml"),
@@ -183,14 +202,15 @@ def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str,
 def env_overrides(prefix: str = ENV_PREFIX, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Translate ``GLAZE_SECTION__FIELD=value`` variables into a nested dict.
 
-    ``GLAZE_CONFIG`` is excluded — it selects the file rather than a setting.
-    Values are parsed as YAML scalars, so ``true``, ``3``, ``[a, b]`` and
-    ``null`` all arrive with the right type.
+    :data:`NON_CONFIG_ENV` is excluded — those variables belong to the launcher
+    and the desktop shell, not to the configuration tree. Values are parsed as
+    YAML scalars, so ``true``, ``3``, ``[a, b]`` and ``null`` all arrive with
+    the right type.
     """
     env = environ if environ is not None else os.environ
     result: dict[str, Any] = {}
     for raw_key, raw_value in env.items():
-        if not raw_key.startswith(prefix) or raw_key == "GLAZE_CONFIG":
+        if not raw_key.startswith(prefix) or raw_key in NON_CONFIG_ENV:
             continue
         path = raw_key[len(prefix) :].lower().split(NESTED_SEPARATOR)
         if not path or not path[0]:
@@ -244,6 +264,7 @@ def _format_validation_error(exc: ValidationError) -> str:
 
 __all__ = [
     "CONFIG_SEARCH_PATHS",
+    "NON_CONFIG_ENV",
     "deep_merge",
     "default_config_path",
     "dump_config",

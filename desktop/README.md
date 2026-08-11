@@ -29,8 +29,21 @@ for. The *result* is then broadcast as a `settings` message, so a second window
 
 ## Running it
 
-The shell spawns `glaze serve` itself, so the agent must be importable by the
-interpreter it launches.
+From the repository root:
+
+```
+glaze-desktop.cmd            Windows
+./glaze-desktop.sh           macOS and Linux
+./glaze-desktop.sh ~/code/x  open a project on the way in
+```
+
+That is the short path and it handles the thing that otherwise bites: the shell
+spawns `glaze serve` as a child process, and that child needs an interpreter
+which can import `glaze`. Activating a virtual environment in your shell does
+not help — Electron inherits environment variables, not activations. The
+launcher passes the interpreter it used through `GLAZE_PYTHON`.
+
+By hand, if you prefer:
 
 ```bash
 pip install -e .          # from the repository root
@@ -49,6 +62,10 @@ npm run dev
 | --- | --- |
 | `GLAZE_PYTHON` | interpreter to run the agent with (default `python3`) |
 | `GLAZE_CWD` | working directory for the agent process (default your home) |
+
+Those two are read by the shell, not by the agent, so they are excluded from the
+`GLAZE_*` config-override mechanism — otherwise setting `GLAZE_PYTHON` would be
+read as a configuration key called `python` and refuse to start.
 
 ## Running the agent separately
 

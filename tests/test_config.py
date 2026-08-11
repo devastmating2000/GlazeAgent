@@ -106,6 +106,30 @@ class TestLayering:
             "agent": {"max_iterations": 9, "parallel_tools": False},
         }
 
+    def test_launcher_variables_are_not_configuration(self) -> None:
+        """``GLAZE_PYTHON`` tells the desktop shell which interpreter to spawn.
+
+        The agent it spawns inherits the variable, so treating it as a config
+        key would make the documented escape hatch fail every start that used
+        it — with "python: Extra inputs are not permitted", which names nothing
+        the user typed.
+        """
+        env = {
+            "GLAZE_PYTHON": "/opt/py/bin/python",
+            "GLAZE_CWD": "/home/me/code",
+            "GLAZE_NO_VENV": "1",
+            "GLAZE_NO_PAUSE": "1",
+            "GLAZE_GENERAL__ASSISTANT_NAME": "Env",
+        }
+        assert env_overrides(environ=env) == {"general": {"assistant_name": "Env"}}
+
+    def test_a_config_loads_with_the_launcher_variables_set(self, monkeypatch) -> None:
+        monkeypatch.setenv("GLAZE_PYTHON", "/opt/py/bin/python")
+        monkeypatch.setenv("GLAZE_CWD", "/home/me/code")
+        # Would raise ConfigError("python: Extra inputs are not permitted").
+        config = load_config(use_env=True, ensure_dirs=False, register_secrets=False)
+        assert config.general.assistant_name
+
     def test_explicit_overrides_win(self, tmp_path: Path) -> None:
         path = tmp_path / "glaze.yaml"
         path.write_text("general:\n  assistant_name: FromFile\n")

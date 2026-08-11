@@ -51,7 +51,30 @@ agent loop is designed to recover, not to crash.
 
 ---
 
-## Install
+## Start
+
+Two launchers, one for each front end. They make a virtual environment, install
+what is missing, and start — nothing to set up first.
+
+| | Windows | macOS · Linux |
+| --- | --- | --- |
+| terminal | `glaze-cli.cmd` | `./glaze-cli.sh` |
+| window | `glaze-desktop.cmd` | `./glaze-desktop.sh` |
+
+```bash
+./glaze-cli.sh                    # chat in the terminal
+./glaze-cli.sh doctor             # any glaze subcommand works
+./glaze-desktop.sh ~/code/my-app  # open the window on a project
+```
+
+Both are thin wrappers over `scripts/launch.py`, which works anywhere Python
+does: `python scripts/launch.py cli`. The desktop one also needs
+[Node.js](https://nodejs.org); the terminal one does not. Set `GLAZE_NO_VENV=1`
+to use the interpreter you already have — conda, uv, your own environment.
+
+## Install it yourself
+
+The launchers are a convenience, not a requirement:
 
 ```bash
 git clone https://github.com/devastmating2000/GlazeAgent
