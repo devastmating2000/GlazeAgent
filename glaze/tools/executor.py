@@ -36,7 +36,7 @@ from glaze.observability.metrics import MetricsRegistry, get_metrics
 from glaze.observability.tracing import Tracer, get_tracer
 from glaze.safety.approvals import ApprovalBroker, ApprovalRequest
 from glaze.safety.policy import SafetyPolicy
-from glaze.tools.base import ToolContext, ToolResult
+from glaze.tools.base import Tool, ToolContext, ToolResult
 from glaze.tools.registry import ToolRegistry
 
 _log = get_logger("tools.executor")
@@ -165,40 +165,26 @@ class ToolExecutor:
                         dry_run=True,
                     )
 
-            # 3. Execute.
+            # 3. Execute, retrying only failures the tool declared transient.
             await self._emit("tool.started", tool=qualified, arguments=validated.model_dump())
             timeout = tool.timeout or self.options.default_timeout
-            try:
-                if context.cancelled:
-                    raise asyncio.CancelledError("cancelled before execution")
-                coroutine = tool.execute(validated, context)
-                output = (
-                    await context.cancellation.guard(asyncio.wait_for(coroutine, timeout))
-                    if context.cancellation is not None
-                    else await asyncio.wait_for(coroutine, timeout)
+            attempts = max(1, tool.retries + 1)
+            for attempt in range(attempts):
+                result, retryable = await self._attempt(
+                    tool, validated, context, timeout=timeout, span=span, qualified=qualified
                 )
-                result = _coerce_result(qualified, output, call_id)
-            except TimeoutError:
-                span.set(outcome="timeout")
-                self._metrics.increment("tool.timeout", tool=qualified)
-                result = ToolResult.failure(
-                    qualified,
-                    f"timed out after {timeout:.0f}s",
-                    code=ToolTimeout.code,
-                    hint="Try a narrower request or raise agent.tool_timeout.",
+                if result.ok or attempt == attempts - 1 or not retryable:
+                    break
+                delay = tool.retry_backoff * (2**attempt)
+                _log.debug(
+                    "retrying tool",
+                    extra={"tool": qualified, "attempt": attempt + 1, "error": result.error},
                 )
-            except asyncio.CancelledError:
-                span.set(outcome="cancelled")
-                result = ToolResult.failure(qualified, "cancelled", code="cancelled")
-            except GlazeError as exc:
-                span.record_error(exc)
-                result = ToolResult.failure(qualified, exc.message, code=exc.code, **exc.details)
-            except Exception as exc:  # noqa: BLE001 - surfaced to the model, not raised
-                span.record_error(exc)
-                _log.exception("tool raised", extra={"tool": qualified})
-                result = ToolResult.failure(
-                    qualified, f"{type(exc).__name__}: {exc}", code="tool_execution_error"
+                await self._emit(
+                    "tool.retry", tool=qualified, attempt=attempt + 1, error=result.error
                 )
+                self._metrics.increment("tool.retries", tool=qualified)
+                await asyncio.sleep(delay)
 
             result.duration_s = watch.stop()
             if call_id:
@@ -225,6 +211,63 @@ class ToolExecutor:
                 },
             )
             return result
+
+    async def _attempt(
+        self,
+        tool: Tool,
+        validated: Any,
+        context: ToolContext,
+        *,
+        timeout: float,
+        span: Any,
+        qualified: str,
+    ) -> tuple[ToolResult, bool]:
+        """One execution attempt.
+
+        Never raises: every outcome comes back as a :class:`ToolResult` plus a
+        flag saying whether trying again could plausibly help.
+        """
+        try:
+            if context.cancelled:
+                raise asyncio.CancelledError("cancelled before execution")
+            coroutine = tool.execute(validated, context)
+            output = (
+                await context.cancellation.guard(asyncio.wait_for(coroutine, timeout))
+                if context.cancellation is not None
+                else await asyncio.wait_for(coroutine, timeout)
+            )
+            return _coerce_result(qualified, output, None), False
+        except TimeoutError:
+            span.set(outcome="timeout")
+            self._metrics.increment("tool.timeout", tool=qualified)
+            return (
+                ToolResult.failure(
+                    qualified,
+                    f"timed out after {timeout:.0f}s",
+                    code=ToolTimeout.code,
+                    hint="Try a narrower request or raise agent.tool_timeout.",
+                ),
+                True,
+            )
+        except asyncio.CancelledError:
+            span.set(outcome="cancelled")
+            # Never retry a cancellation: the user asked for it to stop.
+            return ToolResult.failure(qualified, "cancelled", code="cancelled"), False
+        except GlazeError as exc:
+            span.record_error(exc)
+            return (
+                ToolResult.failure(qualified, exc.message, code=exc.code, **exc.details),
+                exc.retryable,
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced to the model, not raised
+            span.record_error(exc)
+            _log.exception("tool raised", extra={"tool": qualified})
+            return (
+                ToolResult.failure(
+                    qualified, f"{type(exc).__name__}: {exc}", code="tool_execution_error"
+                ),
+                False,
+            )
 
     # -- batches ----------------------------------------------------------- #
     async def execute_calls(

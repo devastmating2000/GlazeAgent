@@ -249,6 +249,28 @@ class AgentConfig(_Section):
     include_memory: bool = True
     max_observation_chars: int = Field(default=8000, ge=500)
     system_prompt_extra: str | None = None
+    verify_answers: bool = Field(
+        default=True,
+        description="Audit the answer against the goal before returning it. "
+        "Costs one extra model call, and only when the outcome is in doubt.",
+    )
+    ask_when_unsure: bool = Field(
+        default=True,
+        description="Ask a clarifying question instead of guessing when confidence is low.",
+    )
+    max_visible_tools: int = Field(
+        default=48,
+        ge=4,
+        le=512,
+        description="Upper bound on tool schemas offered to the model per turn. "
+        "Above this the router shortlists by relevance to the request.",
+    )
+    working_memory: bool = Field(
+        default=True, description="Carry distilled facts between steps of a run."
+    )
+    rollback: bool = Field(
+        default=True, description="Snapshot files before destructive tool calls so they can be undone."
+    )
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
 
 

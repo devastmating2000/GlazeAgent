@@ -27,8 +27,9 @@ from typing import Any
 from glaze import prompts
 from glaze.agent.context import AgentContext, RunState, ToolInvocation
 from glaze.agent.reflection import NextAction, Reflection, Reflector
+from glaze.agent.verification import TaskVerifier, UncertaintyPolicy, estimate_confidence
 from glaze.core.errors import Cancelled
-from glaze.core.types import Modality, TaskStatus
+from glaze.core.types import Modality, RiskLevel, TaskStatus
 from glaze.core.utils.text import truncate
 from glaze.llm.base import (
     ChatMessage,
@@ -56,6 +57,7 @@ class Agent:
         *,
         planner: Planner | None = None,
         reflector: Reflector | None = None,
+        verifier: TaskVerifier | None = None,
         tracer: Tracer | None = None,
     ) -> None:
         self.ctx = context
@@ -72,6 +74,12 @@ class Agent:
             assistant_name=context.config.general.assistant_name,
             enabled=context.config.agent.reflection,
         )
+        self.verifier = verifier or TaskVerifier(
+            context.llm,
+            assistant_name=context.config.general.assistant_name,
+            enabled=context.config.agent.verify_answers,
+        )
+        self.uncertainty = UncertaintyPolicy()
         self._scheduler = PlanScheduler(
             self._execute_plan_step,
             max_parallel=context.config.agent.planner.max_parallel,
@@ -180,12 +188,13 @@ class Agent:
             return
 
         state.status = TaskStatus.RUNNING
+        state.goals.add(goal)
         await self._emit("agent.started", run_id=state.id, goal=goal)
 
         memory = self.ctx.memory
         memory.conversation.add_user(goal)
 
-        tools = self._visible_tools()
+        tools = self._visible_tools(goal)
         memory_block = (
             await memory.context_for(goal) if self.config.agent.include_memory else ""
         )
@@ -202,9 +211,71 @@ class Agent:
                 state.plan = None
 
         if state.plan is not None:
+            # Plan steps are the sub-goals; tracking them separately is what lets
+            # a replan change the *how* without losing sight of the *what*.
+            state.goals.decompose(state.goals.root, [step.title for step in state.plan.steps])
             await self._run_planned(state, tools, memory_block, sink)
         else:
             await self._run_react(state, tools, memory_block, sink)
+
+        await self._settle(state)
+
+    async def _settle(self, state: RunState) -> None:
+        """Score the answer, audit it if the outcome is in doubt, then close goals.
+
+        This is the difference between "the last tool returned ok" and "the user
+        got what they asked for".  A run that fails verification says so rather
+        than reporting a confident non-answer.
+        """
+        if state.status is TaskStatus.CANCELLED:
+            state.goals.abandon_open("run cancelled")
+            return
+
+        state.confidence = estimate_confidence(
+            state.answer,
+            tool_calls=state.tool_calls,
+            iterations=state.iterations,
+            replanned=state.plan is not None and bool(state.plan.failed_steps),
+        )
+
+        criteria = state.goals.root.criteria if state.goals.root else []
+        if self.config.agent.verify_answers and self.verifier.should_verify(
+            criteria=criteria, tool_calls=state.tool_calls, confidence=state.confidence
+        ):
+            state.verdict = await self.verifier.verify(
+                state.goal, state.answer, criteria=criteria, evidence=state.tool_calls
+            )
+            state.confidence = state.verdict.confidence
+            await self._emit("agent.verified", run_id=state.id, **state.verdict.to_dict())
+
+        verdict = state.verdict
+        if verdict is not None and not verdict.achieved:
+            if self.config.agent.ask_when_unsure:
+                clarification = self.uncertainty.clarification_for(state.goal, verdict)
+                if clarification is not None and self.uncertainty.should_ask(
+                    state.confidence, risk=self._run_risk(state)
+                ):
+                    state.answer = f"{state.answer}\n\n{clarification.render()}".strip()
+                    await self._emit(
+                        "agent.clarification", run_id=state.id, **clarification.to_dict()
+                    )
+            if state.goals.root is not None:
+                state.goals.fail(state.goals.root, verdict.reason)
+        elif state.goals.root is not None and state.status is TaskStatus.SUCCEEDED:
+            state.goals.achieve(state.goals.root, truncate(state.answer, 200))
+
+        state.answer = self.uncertainty.qualify(
+            state.answer, state.confidence, risk=self._run_risk(state)
+        )
+
+    def _run_risk(self, state: RunState) -> RiskLevel:
+        """The blast radius of what this run actually did — not what it might have."""
+        worst = RiskLevel.SAFE
+        for call in state.tool_calls:
+            tool = self.ctx.tools.try_get(call.name)
+            if tool is not None and tool.risk > worst:
+                worst = tool.risk
+        return worst
 
     async def _run_react(
         self,
@@ -215,7 +286,7 @@ class Agent:
     ) -> None:
         """Plain ReAct: think, call tools, observe, reflect, repeat."""
         memory = self.ctx.memory
-        system = self._system_prompt(memory_block, plan=state.plan)
+        system = self._system_prompt(memory_block, plan=state.plan, state=state)
         history: list[str] = []
 
         for iteration in range(1, self.config.agent.max_iterations + 1):
@@ -287,7 +358,9 @@ class Agent:
                     return
 
         # Budget exhausted: answer with what we have rather than saying nothing.
-        answer = await self._final_answer(state, self._system_prompt(memory_block), sink)
+        answer = await self._final_answer(
+            state, self._system_prompt(memory_block, state=state), sink
+        )
         state.finish(
             answer
             or f"I reached my {self.config.agent.max_iterations}-step limit without finishing.",
@@ -324,7 +397,7 @@ class Agent:
             await self._emit("agent.replanned", run_id=state.id, plan=revised.to_dict())
             report = await self._scheduler.run(revised, cancellation=state.cancellation)
 
-        system = self._system_prompt(memory_block, plan=state.plan)
+        system = self._system_prompt(memory_block, plan=state.plan, state=state)
         answer = await self._final_answer(state, system, sink)
         state.finish(
             answer or report.summary,
@@ -480,6 +553,9 @@ class Agent:
             run_id=state.id,
             cancellation=state.cancellation,
             scratch=state.scratch,
+            journal=self.ctx.journal,
+            jobs=self.ctx.jobs,
+            working=state.working,
         )
         results = await self.ctx.executor.execute_calls(list(calls), tool_context)
 
@@ -505,18 +581,49 @@ class Agent:
             self.ctx.memory.conversation.add(
                 ChatMessage.tool(observation, tool_call_id=call.id, name=call.name)
             )
+            if self.ctx.router is not None:
+                self.ctx.router.record_use(call.name, ok=result.ok)
+            if result.ok:
+                # Keep a one-line trace of what each tool established. The full
+                # observation may be dropped from the prompt later; this stays.
+                state.working.note(
+                    call.name.replace(".", "_"),
+                    truncate(observation, 200),
+                    source=call.name,
+                )
         return observations
 
-    def _visible_tools(self) -> list[FunctionSchema]:
-        return self.ctx.tools.schemas(
-            granted=self.config.safety.granted_permissions(),
-            exclude=self.config.safety.deny,
-        )
+    def _visible_tools(self, goal: str = "") -> list[FunctionSchema]:
+        """The tool schemas offered to the model for this request.
+
+        With a large catalogue the whole thing will not fit — and a model given
+        every option chooses worse than one given the relevant thirty — so the
+        router shortlists when there is a goal to route against.  Without a
+        router, or without a goal, the behaviour is unchanged: offer everything.
+        """
+        granted = self.config.safety.granted_permissions()
+        if self.ctx.router is not None and goal:
+            tools = self.ctx.router.select(
+                goal, limit=self.config.agent.max_visible_tools, granted=granted
+            )
+            denied = set(self.config.safety.deny)
+            return [
+                tool.schema()
+                for tool in tools
+                if tool.qualified_name not in denied and tool.name not in denied
+            ]
+        return self.ctx.tools.schemas(granted=granted, exclude=self.config.safety.deny)
 
     # ------------------------------------------------------------------ #
     # Prompt assembly
     # ------------------------------------------------------------------ #
-    def _system_prompt(self, memory_block: str, *, plan: Plan | None = None) -> str:
+    def _system_prompt(
+        self,
+        memory_block: str,
+        *,
+        plan: Plan | None = None,
+        state: RunState | None = None,
+    ) -> str:
         general = self.config.general
         verbosity = {
             "terse": "one or two sentences unless asked for more",
@@ -538,6 +645,16 @@ class Agent:
         extra = self.config.agent.system_prompt_extra or ""
         if plan is not None:
             extra = f"{extra}\n\n# Current plan\n\n{plan.summary_for_model()}".strip()
+        if state is not None:
+            # The objective and the distilled facts, so a long run can drop the
+            # raw observations that produced them without losing the thread.
+            objective = state.goals.summary_for_model()
+            if objective and plan is None:
+                extra = f"{extra}\n\n# Objective\n\n{objective}".strip()
+            if self.config.agent.working_memory:
+                working = state.working.render()
+                if working:
+                    extra = f"{extra}\n\n# This run so far\n\n{working}".strip()
 
         return prompts.render(
             "system",

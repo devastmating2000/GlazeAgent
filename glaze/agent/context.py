@@ -13,19 +13,25 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from glaze.agent.goals import GoalTracker
+from glaze.agent.working_memory import WorkingMemory
 from glaze.core.types import JSONObject, Modality, TaskStatus, new_id, utc_now
 from glaze.core.utils.asyncio_utils import CancellationToken
 from glaze.observability.metrics import TokenUsage
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from glaze.agent.verification import Verdict
     from glaze.config.schema import AppConfig
     from glaze.core.events import EventBus
+    from glaze.core.rollback import RollbackJournal
     from glaze.llm.router import LLMRouter
     from glaze.memory.manager import MemoryManager
     from glaze.planner.models import Plan
+    from glaze.runtime.jobs import JobManager
     from glaze.safety.policy import SafetyPolicy
     from glaze.tools.executor import ToolExecutor
     from glaze.tools.registry import ToolRegistry
+    from glaze.tools.router import ToolRouter
 
 
 @dataclass
@@ -41,6 +47,12 @@ class AgentContext:
     policy: SafetyPolicy | None = None
     http: Any = None
     session_id: str = field(default_factory=lambda: new_id("sess"))
+    #: Shortlists the catalogue when it is too large to offer in full.
+    router: ToolRouter | None = None
+    #: Snapshots taken before destructive tool calls, so they can be undone.
+    journal: RollbackJournal | None = None
+    #: Long-running work started by tools and awaited outside the turn.
+    jobs: JobManager | None = None
 
     def granted_permissions(self) -> set[Any]:
         return self.config.safety.granted_permissions()
@@ -88,6 +100,15 @@ class RunState:
     cancellation: CancellationToken = field(default_factory=CancellationToken)
     #: Free-form scratch shared with tools during this run.
     scratch: JSONObject = field(default_factory=dict)
+    #: Distilled facts and artifacts from this run, so bulky observations can be
+    #: dropped from the prompt without losing what they told us.
+    working: WorkingMemory = field(default_factory=WorkingMemory)
+    #: What this run is trying to achieve, and whether it has.
+    goals: GoalTracker = field(default_factory=GoalTracker)
+    #: How much the run's own shape supports its answer, 0..1.
+    confidence: float = 1.0
+    #: The verifier's audit of the answer, when one was run.
+    verdict: Verdict | None = None
 
     @property
     def duration_s(self) -> float:
@@ -149,7 +170,10 @@ class RunState:
             "tokens": self.usage.to_dict(),
             "answer": self.answer,
             "error": self.error,
+            "confidence": round(self.confidence, 2),
             "plan": self.plan.to_dict() if self.plan else None,
+            "goals": self.goals.to_dict() if len(self.goals) else None,
+            "verdict": self.verdict.to_dict() if self.verdict else None,
         }
 
 

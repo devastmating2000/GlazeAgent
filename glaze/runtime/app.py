@@ -24,12 +24,14 @@ from glaze.core.container import Container
 from glaze.core.events import EventBus
 from glaze.core.http import HttpClient
 from glaze.core.lifecycle import ServiceManager
+from glaze.core.rollback import NullRollbackJournal, RollbackJournal
 from glaze.core.types import Modality, RiskLevel
 from glaze.llm.router import LLMRouter
 from glaze.memory.manager import MemoryManager, NullMemoryManager
 from glaze.observability.logging import configure_logging, get_logger
 from glaze.observability.metrics import MetricsRegistry, get_metrics
 from glaze.observability.tracing import Tracer, get_tracer
+from glaze.runtime.jobs import JobManager
 from glaze.safety.approvals import (
     ApprovalBroker,
     AutoApproveBroker,
@@ -41,6 +43,7 @@ from glaze.skills.context import SkillContext
 from glaze.skills.loader import SkillLoader
 from glaze.tools.executor import ExecutionOptions, ToolExecutor
 from glaze.tools.registry import ToolRegistry
+from glaze.tools.router import ToolRouter
 
 _log = get_logger("runtime")
 
@@ -95,6 +98,13 @@ class GlazeApp:
         self.skills = SkillLoader(
             self.registry, config.skills, context_factory=self._skill_context
         )
+        self.router = ToolRouter(self.registry, limit=config.agent.max_visible_tools)
+        self.journal: RollbackJournal = (
+            RollbackJournal(config.paths.data_dir / "undo")
+            if config.agent.rollback
+            else NullRollbackJournal()
+        )
+        self.jobs = JobManager(events=self.events, max_concurrent=config.agent.max_parallel_tools)
         self.agent: Agent | None = None
         self.wakeword: Any = None
         self.voice: Any = None
@@ -196,8 +206,12 @@ class GlazeApp:
             events=self.events,
             policy=self.policy,
             http=self.http,
+            router=self.router,
+            journal=self.journal,
+            jobs=self.jobs,
         )
         self.agent = Agent(context, tracer=self.tracer)
+        self.services.add(self.jobs, critical=False)
 
         self._register_services(context)
 
@@ -250,6 +264,9 @@ class GlazeApp:
         self.container.register_instance(AgentContext, context)
         self.container.register_instance("memory", self.memory)
         self.container.register_instance("http", self.http)
+        self.container.register_instance(ToolRouter, self.router)
+        self.container.register_instance(RollbackJournal, self.journal)
+        self.container.register_instance(JobManager, self.jobs)
         if self.agent is not None:
             self.container.register_instance(Agent, self.agent)
 

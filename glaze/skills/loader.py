@@ -156,7 +156,12 @@ class SkillLoader:
             module = importlib.import_module(module_name)
         except Exception as exc:  # noqa: BLE001 - a bad skill must not stop startup
             self.failures.append(SkillLoadFailure(module_name, str(exc), module_name))
-            _log.warning("skill import failed", extra={"module": module_name, "error": str(exc)})
+            # Not "module": logging reserves that attribute on LogRecord, and
+            # colliding with it raises — turning a skill import failure into a
+            # crash at exactly the moment resilience matters most.
+            _log.warning(
+                "skill import failed", extra={"skill_module": module_name, "error": str(exc)}
+            )
             return None
         return _extract_skill(module)
 

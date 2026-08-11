@@ -92,6 +92,13 @@ class ToolContext:
     settings: JSONObject = field(default_factory=dict)
     #: Free-form per-run scratch space shared between tools in one task.
     scratch: JSONObject = field(default_factory=dict)
+    #: Snapshot store for reversible mutations. A tool that changes a file
+    #: should call ``await ctx.snapshot(path)`` before touching it.
+    journal: Any = None
+    #: Background job manager, for work that should outlive the tool call.
+    jobs: Any = None
+    #: This run's distilled facts, so a tool can leave a note for later steps.
+    working: Any = None
 
     def setting(self, key: str, default: Any = None) -> Any:
         return self.settings.get(key, default)
@@ -110,6 +117,16 @@ class ToolContext:
     async def emit(self, name: str, **payload: Any) -> None:
         if self.events is not None:
             await self.events.emit(name, source="tool", **payload)
+
+    async def snapshot(self, path: str | Path, *, tool: str | None = None) -> None:
+        """Preserve ``path`` so this call can be undone. No-op without a journal."""
+        if self.journal is not None:
+            await self.journal.snapshot_file(self.resolve_path(path), tool=tool)
+
+    def remember(self, key: str, value: Any, *, confidence: float = 1.0) -> None:
+        """Leave a distilled fact for later steps in the same run."""
+        if self.working is not None:
+            self.working.note(key, value, source="tool", confidence=confidence)
 
 
 @dataclass(slots=True)
@@ -187,6 +204,12 @@ class Tool(ABC):
     tags: ClassVar[tuple[str, ...]] = ()
     #: Natural-language examples shown to the model in the tool catalogue.
     examples: ClassVar[tuple[str, ...]] = ()
+    #: Extra attempts the executor may make after a *transient* failure — a
+    #: timeout, or an error the tool marked retryable.  Zero for anything with
+    #: side effects: retrying a send is how a user gets two emails.
+    retries: ClassVar[int] = 0
+    #: Seconds before the first retry; doubles on each subsequent attempt.
+    retry_backoff: ClassVar[float] = 0.5
 
     def __init__(self, skill: str | None = None) -> None:
         self.skill = skill
@@ -219,6 +242,17 @@ class Tool(ABC):
     async def __call__(self, arguments: JSONObject, ctx: ToolContext) -> Any:
         """Validate then execute — the path used by :class:`~glaze.tools.executor.ToolExecutor`."""
         return await self.execute(self.validate_arguments(arguments), ctx)
+
+    # -- health ------------------------------------------------------------ #
+    async def health(self) -> tuple[bool, str]:
+        """Is this tool usable right now?
+
+        Override where a tool depends on something that can be absent — a
+        binary, a display, an API key.  The check must be cheap and must not
+        touch the user's data: ``doctor`` runs it across the whole catalogue.
+        The default reports healthy without doing any work.
+        """
+        return True, ""
 
     # -- schema ------------------------------------------------------------ #
     def schema(self) -> FunctionSchema:
