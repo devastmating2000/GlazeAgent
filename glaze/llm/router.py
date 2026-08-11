@@ -8,7 +8,9 @@ every call site:
 * **resilience** — retries with backoff, then failover down the configured
   fallback chain, with typed errors deciding which is appropriate;
 * **capability levelling** — providers without native function calling are
-  driven through a JSON tool protocol, so the agent loop never has to care;
+  driven through a JSON tool protocol, and a model that *has* tool calling but
+  writes the call as text anyway is understood all the same, so the agent loop
+  never has to care;
 * **observability** — every call is traced, timed, token-counted and (optionally)
   logged with its full prompt.
 """
@@ -60,6 +62,11 @@ Never mix prose and the JSON call in the same reply.
 Available tools:
 {tools}
 """.strip()
+
+#: How much text is held back while it might still be a tool call. A model
+#: writing a long JSON *answer* must not be silenced waiting for a call that is
+#: never coming.
+TOOL_CALL_HOLD_BYTES = 4096
 
 
 class LLMRouter:
@@ -182,9 +189,9 @@ class LLMRouter:
                 )
                 continue
 
-            if emulated:
-                completion = _parse_emulated_tool_call(completion)
-            return completion
+            return _recover_tool_call(
+                completion, emulated=emulated, offered=bool(request.tools)
+            )
 
         raise LLMError(
             f"all providers failed ({', '.join(self.chain(provider, role=role))})",
@@ -243,6 +250,12 @@ class LLMRouter:
             return
 
         started = False
+        # Text that might still turn out to be a tool call written as prose is
+        # held back rather than shown. Without this the user watches a JSON
+        # object type itself out and *then* sees the tool run.
+        held: list[str] = []
+        holding = bool(request.tools)
+
         with self._tracer.span(
             "llm.stream", provider=candidate, model=backend.model, role=role or "agent"
         ) as span:
@@ -250,11 +263,30 @@ class LLMRouter:
             try:
                 async for chunk in backend.stream(prepared):
                     started = True
+
+                    if holding and chunk.type is ChunkType.TEXT and chunk.text:
+                        held.append(chunk.text)
+                        buffered = "".join(held)
+                        if _might_be_tool_call(buffered) and len(buffered) < TOOL_CALL_HOLD_BYTES:
+                            continue
+                        # Prose after all — release it in one piece and never
+                        # buffer again on this stream.
+                        holding = False
+                        held.clear()
+                        yield CompletionChunk(type=ChunkType.TEXT, text=buffered)
+                        continue
+
                     if chunk.type is ChunkType.DONE and chunk.completion is not None:
                         completion = chunk.completion
-                        if emulated:
-                            completion = _parse_emulated_tool_call(completion)
-                            chunk = CompletionChunk(type=ChunkType.DONE, completion=completion)
+                        completion = _recover_tool_call(
+                            completion, emulated=emulated, offered=bool(request.tools)
+                        )
+                        if held and not completion.tool_calls:
+                            # Held text that was not a tool call still belongs to
+                            # the user.
+                            yield CompletionChunk(type=ChunkType.TEXT, text="".join(held))
+                        held.clear()
+                        chunk = CompletionChunk(type=ChunkType.DONE, completion=completion)
                         self._record(completion, span, candidate, role)
                     yield chunk
             except Exception as exc:
@@ -449,21 +481,91 @@ class LLMRouter:
         self._providers.clear()
 
 
-def _parse_emulated_tool_call(completion: Completion) -> Completion:
-    """Extract a ``{"tool": ..., "arguments": ...}`` object from plain text."""
+def _might_be_tool_call(text: str) -> bool:
+    """Whether streamed text could still turn out to be a tool call.
+
+    Deliberately narrow. Only a response that *begins* with a brace, a bracket
+    or a code fence is held back, so ordinary prose is released the moment its
+    first character arrives and streaming feels no different.
+    """
+    stripped = text.lstrip()
+    if not stripped:
+        return True  # nothing to judge yet
+    if stripped[0] in "{[":
+        return True
+    return "```".startswith(stripped[:3])
+
+
+def _recover_tool_call(
+    completion: Completion, *, emulated: bool, offered: bool
+) -> Completion:
+    """Turn a tool call the model wrote as text into a real one.
+
+    Two situations need this, and only one of them was handled before.
+
+    The expected one is a backend with no native function calling, driven
+    through :data:`JSON_TOOL_PROTOCOL`: it was *told* to reply with JSON, so
+    anything tool-shaped is a tool call.
+
+    The other is a model that has native tool calling and does not use it. Small
+    local models do this constantly — they print the call as a fenced JSON block
+    instead of emitting it on the tool channel — and the result is the agent
+    showing the user a JSON object where an action should have happened. Since
+    tools were offered, the honest reading of a tool-shaped reply is that the
+    model meant to call one, so it is treated as a call rather than as an
+    answer. If it names a tool that does not exist, the executor says so and the
+    loop can correct itself — which is a great deal better than the user reading
+    JSON.
+
+    That second case is held to a stricter shape (both a name and an arguments
+    key) so a model legitimately answering *with* JSON is not misread as calling
+    something.
+    """
+    if completion.tool_calls or not completion.text.strip():
+        return completion
+    if not emulated and not offered:
+        return completion
+
     payload = extract_json(completion.text)
-    if not isinstance(payload, dict):
+    items = payload if isinstance(payload, list) else [payload]
+    calls: list[ToolCall] = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("tool") or item.get("name") or item.get("function")
+        arguments = item.get("arguments", item.get("args", item.get("parameters")))
+
+        # Models copy the OpenAI wire format they were trained on.
+        if isinstance(name, dict):
+            inner = name
+            name = inner.get("name")
+            arguments = inner.get("arguments", arguments)
+        if isinstance(arguments, str):
+            parsed = extract_json(arguments)
+            arguments = parsed if isinstance(parsed, dict) else {"value": arguments}
+
+        if not isinstance(name, str) or not name:
+            continue
+        if not emulated and arguments is None:
+            continue  # too loose a shape to call a tool on
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            arguments = {"value": arguments}
+        calls.append(ToolCall(name=name, arguments=arguments))
+
+    if not calls:
         return completion
-    name = payload.get("tool") or payload.get("name") or payload.get("function")
-    if not isinstance(name, str) or not name:
-        return completion
-    arguments = payload.get("arguments") or payload.get("args") or payload.get("parameters") or {}
-    if not isinstance(arguments, dict):
-        arguments = {"value": arguments}
-    completion.tool_calls = [ToolCall(name=name, arguments=arguments)]
+
+    _log.debug(
+        "recovered a tool call the model wrote as text",
+        extra={"tools": [call.name for call in calls], "emulated": emulated},
+    )
+    completion.tool_calls = calls
     completion.finish_reason = FinishReason.TOOL_CALLS
     completion.text = ""
     return completion
 
 
-__all__ = ["JSON_TOOL_PROTOCOL", "LLMRouter"]
+__all__ = ["JSON_TOOL_PROTOCOL", "TOOL_CALL_HOLD_BYTES", "LLMRouter"]

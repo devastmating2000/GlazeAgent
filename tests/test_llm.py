@@ -435,3 +435,129 @@ class TestRouter:
         router._providers["s"] = provider  # noqa: SLF001
         chunks = [c async for c in router.stream([ChatMessage.user("x")])]
         assert chunks[-1].completion.text == "recovered text"
+
+
+class TestToolCallsWrittenAsText:
+    """A model with native tool calling that does not use it.
+
+    Small local models do this constantly: offered a tool schema, they print the
+    call as a fenced JSON block instead. Before this was handled, the agent
+    showed the user the JSON and did nothing — which is what
+    `qwen2.5-coder:14b` did when asked to open Spotify.
+    """
+
+    def _router(self) -> LLMRouter:
+        config = LLMConfig(default="local", providers={"local": ProviderConfig(type="scripted")})
+        return LLMRouter(config)
+
+    #: Exactly what the model produced, fence and all.
+    FENCED = (
+        '```json\n'
+        '{\n  "name": "apps.open",\n  "arguments": {\n    "name": "spotify"\n  }\n}\n'
+        '```'
+    )
+
+    async def test_a_fenced_call_is_executed_not_printed(self) -> None:
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(script=[self.FENCED])  # noqa: SLF001
+
+        completion = await router.complete(
+            [ChatMessage.user("Open me spotify")], tools=[WEATHER_TOOL]
+        )
+        assert completion.tool_calls[0].name == "apps.open"
+        assert completion.tool_calls[0].arguments == {"name": "spotify"}
+        # And the user is not shown the JSON that became an action.
+        assert completion.text == ""
+
+    async def test_an_unknown_tool_name_is_still_recovered(self) -> None:
+        """`tasks.run` does not exist, and that is the executor's news to break.
+
+        Recovering the call turns a hallucinated name into an observation the
+        loop can correct on the next turn. Leaving it as text turns it into
+        JSON in the user's terminal.
+        """
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['{"name": "tasks.run", "arguments": {"command": "start spotify"}}']
+        )
+        completion = await router.complete([ChatMessage.user("x")], tools=[WEATHER_TOOL])
+        assert completion.tool_calls[0].name == "tasks.run"
+
+    async def test_a_list_of_calls_is_recovered(self) -> None:
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['[{"name": "a.one", "arguments": {}}, {"name": "a.two", "arguments": {"x": 1}}]']
+        )
+        completion = await router.complete([ChatMessage.user("x")], tools=[WEATHER_TOOL])
+        assert [call.name for call in completion.tool_calls] == ["a.one", "a.two"]
+
+    async def test_the_openai_wire_shape_is_recovered(self) -> None:
+        """Models copy the format they were trained on."""
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['{"function": {"name": "apps.open", "arguments": "{\\"name\\": \\"spotify\\"}"}}']
+        )
+        completion = await router.complete([ChatMessage.user("x")], tools=[WEATHER_TOOL])
+        assert completion.tool_calls[0].name == "apps.open"
+        assert completion.tool_calls[0].arguments == {"name": "spotify"}
+
+    async def test_a_json_answer_is_left_alone(self) -> None:
+        """Asking for JSON must still get JSON back, not a bogus tool call."""
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['{"city": "Faro", "temperature": 21}']
+        )
+        completion = await router.complete([ChatMessage.user("as json")], tools=[WEATHER_TOOL])
+        assert completion.tool_calls == []
+        assert "Faro" in completion.text
+
+    async def test_nothing_is_converted_when_no_tools_were_offered(self) -> None:
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['{"name": "apps.open", "arguments": {}}']
+        )
+        completion = await router.complete([ChatMessage.user("x")])
+        assert completion.tool_calls == []
+        assert completion.text.startswith("{")
+
+    async def test_streaming_never_shows_the_json_to_the_user(self) -> None:
+        """The bug as the user saw it: the object typing itself out."""
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(script=[self.FENCED])  # noqa: SLF001
+
+        text, completion = [], None
+        async for chunk in router.stream([ChatMessage.user("x")], tools=[WEATHER_TOOL]):
+            if chunk.type is ChunkType.TEXT:
+                text.append(chunk.text)
+            elif chunk.type is ChunkType.DONE:
+                completion = chunk.completion
+
+        assert "".join(text) == ""
+        assert completion is not None
+        assert completion.tool_calls[0].name == "apps.open"
+
+    async def test_streaming_prose_is_not_held_back(self) -> None:
+        """Ordinary answers must stream exactly as before, with no delay."""
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=["Spotify is already open on your second monitor."]
+        )
+        text = [
+            chunk.text
+            async for chunk in router.stream([ChatMessage.user("x")], tools=[WEATHER_TOOL])
+            if chunk.type is ChunkType.TEXT
+        ]
+        assert "".join(text) == "Spotify is already open on your second monitor."
+
+    async def test_streamed_json_that_is_not_a_call_still_reaches_the_user(self) -> None:
+        """Held text is released when it turns out to be an answer."""
+        router = self._router()
+        router._providers["local"] = ScriptedProvider(  # noqa: SLF001
+            script=['{"city": "Faro", "temperature": 21}']
+        )
+        text = [
+            chunk.text
+            async for chunk in router.stream([ChatMessage.user("x")], tools=[WEATHER_TOOL])
+            if chunk.type is ChunkType.TEXT
+        ]
+        assert "Faro" in "".join(text)

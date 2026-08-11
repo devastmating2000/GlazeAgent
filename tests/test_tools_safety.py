@@ -293,7 +293,23 @@ class TestExecutor:
         result = await executor.execute("nope.missing")
         assert not result.ok
         assert result.error_code == "tool_not_found"
-        assert "Available tools" in result.metadata["hint"]
+        assert result.metadata["hint"]
+        # The whole catalogue used to be pasted in here. It cost the model a
+        # great deal of context and told it nothing it had not been given.
+        assert len(result.metadata["hint"]) < 200
+
+    async def test_a_near_miss_is_pointed_at_the_right_tool(
+        self, executor: ToolExecutor, registry: ToolRegistry
+    ) -> None:
+        """A model that invents `tasks.run` should be shown `shell.run`.
+
+        This is what turns a hallucinated name into a recoverable turn instead
+        of a dead end — and models invent names constantly.
+        """
+        registry.register(EchoTool(), skill="demo")
+        result = await executor.execute("demo.ecko")
+        observation = result.to_observation()
+        assert "demo.echo" in observation
 
     async def test_invalid_arguments_produce_actionable_failure(
         self, executor: ToolExecutor, registry: ToolRegistry

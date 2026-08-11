@@ -94,13 +94,17 @@ class ToolExecutor:
         try:
             tool = self.registry.get(name)
         except ToolNotFound as exc:
-            available = ", ".join(t.qualified_name for t in self.registry.all()[:40])
-            return ToolResult.failure(
-                name,
-                str(exc),
-                code=exc.code,
-                hint=f"Available tools: {available}",
+            # `exc.message`, not `str(exc)`: the latter appends the details dict,
+            # so the one sentence the model needs arrives buried in sixty tool
+            # names. A short list of close matches recovers the turn; the whole
+            # catalogue just costs context.
+            suggestions = exc.details.get("suggestions") or []
+            hint = (
+                f"Closest tools: {', '.join(suggestions)}"
+                if suggestions
+                else "Use one of the tools offered in this request, exactly as named."
             )
+            return ToolResult.failure(name, exc.message, code=exc.code, hint=hint)
 
         qualified = tool.qualified_name
         with self._tracer.span("tool.execute", tool=qualified) as span:

@@ -78,11 +78,42 @@ class ToolRegistry:
         matches = [t for key, t in self._tools.items() if key.rsplit(".", 1)[-1] == name]
         if len(matches) == 1:
             return matches[0]
+
+        # A model that invents `tasks.run` needs to be told what does exist, not
+        # just that it was wrong. The suggestion goes into the observation the
+        # agent loop feeds back, so the next turn can correct itself instead of
+        # guessing again.
+        suggestions = [t.qualified_name for t in matches] or self.similar(name)
         raise ToolNotFound(
             f"unknown tool {name!r}"
-            + (f" (did you mean one of: {', '.join(t.qualified_name for t in matches)}?)" if matches else ""),
-            details={"tool": name, "available": sorted(self._tools)[:60]},
+            + (f" (did you mean: {', '.join(suggestions)}?)" if suggestions else ""),
+            details={
+                "tool": name,
+                "suggestions": suggestions,
+                "available": sorted(self._tools)[:60],
+            },
         )
+
+    def similar(self, name: str, *, limit: int = 3) -> list[str]:
+        """Registered tools whose names are close to ``name``.
+
+        Compared on the leaf as well as the whole name, because a wrong guess is
+        usually the right verb under the wrong skill — ``tasks.run`` for
+        ``shell.run`` — and comparing only the qualified names misses that
+        entirely.
+        """
+        import difflib
+
+        leaf = name.rsplit(".", 1)[-1].lower()
+        scored: list[tuple[float, str]] = []
+        for key in self._tools:
+            whole = difflib.SequenceMatcher(None, name.lower(), key.lower()).ratio()
+            tail = difflib.SequenceMatcher(None, leaf, key.rsplit(".", 1)[-1].lower()).ratio()
+            score = max(whole, tail * 0.95)  # a leaf match is good, but less certain
+            if score >= 0.6:
+                scored.append((score, key))
+        scored.sort(key=lambda entry: (-entry[0], entry[1]))
+        return [key for _score, key in scored[:limit]]
 
     def try_get(self, name: str) -> Tool | None:
         try:

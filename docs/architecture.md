@@ -176,7 +176,12 @@ blocks, Gemini's `contents`/`parts`, Ollama's newline-delimited JSON stream.
   because a bad key will not fix itself;
 - **capability levelling** — providers without native function calling are
   driven through a JSON tool protocol, so the loop never branches on
-  capabilities;
+  capabilities. The same layer rescues a model that *has* tool calling and
+  writes the call as prose anyway: small local models routinely print a fenced
+  JSON block instead of using the tool channel, and a tool-shaped reply to a
+  request that offered tools is treated as the call it plainly is. Text that
+  might still turn out to be one is held back while it streams, so nobody
+  watches a JSON object type itself out before the tool runs;
 - **observability** — every call traced, timed and token-counted.
 
 ## Events
